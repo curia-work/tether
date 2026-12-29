@@ -5,6 +5,7 @@ import {
   APPROVAL_SYNC_WAIT_MS,
   ERROR_CODES,
   getHonestMcpTools,
+  isCuriaToolName,
   isReviewedToolName,
   MAX_BASH_COMMAND_CHARS,
   MAX_BASH_MAX_RUNTIME_SEC,
@@ -35,6 +36,10 @@ const machineSchema = z.string().min(1).optional();
 const workspaceSchema = z.string().min(1).optional();
 const reasonSchema = z.string().min(1);
 const approvalIdSchema = z.string().min(1).max(128).optional();
+const curiaWorkerNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/);
+const curiaTargetSchema = z.string().regex(/^(secretary|[a-z0-9][a-z0-9-]{0,31})$/);
+const curiaHostSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+const curiaAgentSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/);
 
 const TOOL_ARG_SCHEMAS: Record<ToolName, z.ZodType<ToolArgs>> = {
   list_machines: z.object({}).strict(),
@@ -116,6 +121,56 @@ const TOOL_ARG_SCHEMAS: Record<ToolName, z.ZodType<ToolArgs>> = {
       workspace: workspaceSchema,
       wait_sec: z.number().int().min(1).max(MAX_BASH_WAIT_SEC).optional(),
       max_runtime_sec: z.number().int().min(1).max(MAX_BASH_MAX_RUNTIME_SEC).optional(),
+      reason: reasonSchema,
+      machine: machineSchema,
+      approval_id: approvalIdSchema,
+    })
+    .strict(),
+  curia_status: z
+    .object({
+      include_shelved: z.boolean().optional(),
+      machine: machineSchema,
+    })
+    .strict(),
+  curia_peek: z
+    .object({
+      worker: curiaWorkerNameSchema,
+      lines: z.number().int().min(1).max(500).optional(),
+      machine: machineSchema,
+    })
+    .strict(),
+  curia_queue_show: z
+    .object({
+      number: z.number().int().min(1).max(999999).optional(),
+      include_all: z.boolean().optional(),
+      machine: machineSchema,
+    })
+    .strict(),
+  curia_send: z
+    .object({
+      target: curiaTargetSchema,
+      message: z.string().min(1).max(MAX_TOOL_OUTPUT_BYTES),
+      reason: reasonSchema,
+      machine: machineSchema,
+      approval_id: approvalIdSchema,
+    })
+    .strict(),
+  curia_spawn: z
+    .object({
+      name: curiaWorkerNameSchema.refine((v) => v !== "secretary", {
+        message: "worker name cannot be 'secretary'",
+      }),
+      task: z.string().min(1).max(MAX_TOOL_OUTPUT_BYTES),
+      dir: z
+        .string()
+        .min(1)
+        .max(512)
+        .refine((v) => !/[\x00\r\n]/.test(v) && !v.startsWith("-"), {
+          message: "dir contains forbidden characters or leading '-'",
+        })
+        .optional(),
+      host: curiaHostSchema.optional(),
+      agent: curiaAgentSchema.optional(),
       reason: reasonSchema,
       machine: machineSchema,
       approval_id: approvalIdSchema,
@@ -216,6 +271,20 @@ function computeSessionAllowScope(
   if (tool === "bash_cancel") {
     return { scopeKey: "bash_cancel", scopeLabel: `bash_cancel (${machineName})` };
   }
+  if (tool === "curia_send") {
+    const target = typeof args.target === "string" ? args.target.trim() : "";
+    if (!target || !/^(secretary|[a-z0-9][a-z0-9-]{0,31})$/.test(target)) {
+      return { scopeKey: "", scopeLabel: "" };
+    }
+    return {
+      scopeKey: `curia_send:${target}`,
+      scopeLabel: `curia_send: ${target} (${machineName})`,
+    };
+  }
+  if (tool === "curia_spawn") {
+    // Never auto-group worker spawns under a session allow rule.
+    return { scopeKey: "", scopeLabel: "" };
+  }
 
   // For `bash`, only allow grouping clean single-command invocations with a safe base command.
   const cmd = typeof args.command === "string" ? args.command.trim() : "";
@@ -253,6 +322,21 @@ function buildApprovalSummary(tool: ReviewedToolName, args: ToolArgs): PendingAp
   if (typeof args.job_id === "string") {
     summary.job_id = args.job_id.slice(0, 128);
   }
+  if (typeof args.target === "string") {
+    summary.target = args.target.slice(0, 64);
+  }
+  if (typeof args.name === "string" && tool === "curia_spawn") {
+    summary.worker_name = args.name.slice(0, 64);
+  }
+  if (typeof args.dir === "string" && tool === "curia_spawn") {
+    summary.path = args.dir.slice(0, 500);
+  }
+  if (typeof args.host === "string") {
+    summary.host = args.host.slice(0, 64);
+  }
+  if (typeof args.agent === "string") {
+    summary.agent = args.agent.slice(0, 32);
+  }
   if (tool === "bash" && typeof args.command === "string") {
     const t = truncatePreview(args.command);
     summary.command = t.text;
@@ -266,6 +350,14 @@ function buildApprovalSummary(tool: ReviewedToolName, args: ToolArgs): PendingAp
     const newStr = typeof args.new_string === "string" ? args.new_string : "";
     const diffLike = `--- old\n${oldStr}\n+++ new\n${newStr}`;
     const t = truncatePreview(diffLike);
+    summary.preview = t.text;
+    if (t.truncated) summary.preview_truncated = true;
+  } else if (tool === "curia_send" && typeof args.message === "string") {
+    const t = truncatePreview(args.message);
+    summary.preview = t.text;
+    if (t.truncated) summary.preview_truncated = true;
+  } else if (tool === "curia_spawn" && typeof args.task === "string") {
+    const t = truncatePreview(args.task);
     summary.preview = t.text;
     if (t.truncated) summary.preview_truncated = true;
   }
@@ -479,7 +571,9 @@ async function handleSingleRpcMessage(
             ? parsed.data.approval_id.trim()
             : undefined;
 
-        const targetMachine = await hub.resolveTargetMachineInfo(requestedMachine);
+        const targetMachine = await hub.resolveTargetMachineInfo(requestedMachine, {
+          requireCuria: isCuriaToolName(params.name),
+        });
         if (!targetMachine.ok) {
           return rpcResult(id, mcpToolError(targetMachine.error.code, targetMachine.error.message));
         }

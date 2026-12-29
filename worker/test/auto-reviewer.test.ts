@@ -297,13 +297,22 @@ describe("Approval Modes, BYOK AES-256-GCM Storage, AI Auto-Reviewer & Public Co
       const res = await mcpPost(accessToken, { jsonrpc: "2.0", id: 1, method: "tools/list" });
       expect(res.status).toBe(200);
       const body = await res.json<{ result: { tools: McpToolDefinition[] } }>();
-      expect(body.result.tools).toHaveLength(9);
+      expect(body.result.tools).toHaveLength(14);
       return Object.fromEntries(body.result.tools.map((t) => [t.name, t]));
     }
 
-    // 1. Canonical honest annotations for all 9 tools
+    // 1. Canonical honest annotations for all 14 tools
     const toolsA = await fetchToolMap(oauthA.accessToken);
-    for (const ro of ["list_machines", "read", "glob", "grep", "bash_status"]) {
+    for (const ro of [
+      "list_machines",
+      "read",
+      "glob",
+      "grep",
+      "bash_status",
+      "curia_status",
+      "curia_peek",
+      "curia_queue_show",
+    ]) {
       expect(toolsA[ro].annotations).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
@@ -316,6 +325,16 @@ describe("Approval Modes, BYOK AES-256-GCM Storage, AI Auto-Reviewer & Public Co
     expect(toolsA.bash_cancel.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
+    });
+    expect(toolsA.curia_send.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+    });
+    expect(toolsA.curia_spawn.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
     });
     expect(toolsA.bash.annotations).toMatchObject({
       readOnlyHint: false,

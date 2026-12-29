@@ -20,8 +20,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
-	"github.com/wrfly/tether/agent/internal/tools"
+	"github.com/curia-work/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/tools"
 )
 
 const (
@@ -83,6 +83,7 @@ type Options struct {
 	DeviceName         string
 	RootDir            string
 	Workspaces         []protocol.WorkspaceInfo
+	CuriaEnabled       bool
 	AgentVersion       string
 	HeartbeatInterval  time.Duration
 	PingTimeout        time.Duration
@@ -311,7 +312,8 @@ func (c *Client) runSession(ctx context.Context, wsURL string) (connected bool, 
 		RootDir:         rootDir,
 		Workspaces:      c.opts.Workspaces,
 		AgentVersion:    c.opts.AgentVersion,
-		Capabilities:    protocol.AgentCapabilities,
+		Capabilities:    protocol.BuildAgentCapabilities(c.opts.CuriaEnabled),
+		CuriaEnabled:    c.opts.CuriaEnabled,
 	}
 	if err := sess.writeJSON(dialCtx, hello); err != nil {
 		return false, fmt.Errorf("send hello: %w", err)

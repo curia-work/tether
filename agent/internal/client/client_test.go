@@ -15,8 +15,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
-	"github.com/wrfly/tether/agent/internal/tools"
+	"github.com/curia-work/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/tools"
 )
 
 func TestBuildConnectURL(t *testing.T) {
@@ -748,6 +748,83 @@ func TestClientHelloReportsMultiWorkspaces(t *testing.T) {
 		}
 		if len(hello.Workspaces) != 2 || hello.Workspaces[0].Name != "api" || hello.Workspaces[1].Name != "web" {
 			t.Fatalf("unexpected hello workspaces: %+v", hello.Workspaces)
+		}
+	default:
+		t.Fatalf("did not receive hello frame")
+	}
+}
+
+func TestClientHelloCuriaCapabilityNegotiation(t *testing.T) {
+	root := t.TempDir()
+	exec, err := tools.NewLocalExecutor(root, tools.LocalExecutorOptions{
+		Curia: tools.CuriaConfig{Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotHelloCh := make(chan protocol.HelloFrame, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+
+		_, raw, err := conn.Read(r.Context())
+		if err != nil {
+			return
+		}
+		var hello protocol.HelloFrame
+		if err := json.Unmarshal(raw, &hello); err != nil {
+			t.Errorf("unmarshal hello: %v", err)
+			return
+		}
+		gotHelloCh <- hello
+
+		ackBytes, _ := json.Marshal(protocol.HelloAckFrame{
+			Type:                 protocol.FrameTypeHelloAck,
+			ProtocolVersion:      protocol.ProtocolVersion,
+			DeviceID:             "dev-curia",
+			UserID:               "user-curia",
+			Name:                 hello.Name,
+			IsDefault:            true,
+			HeartbeatIntervalSec: 30,
+		})
+		_ = conn.Write(r.Context(), websocket.MessageText, ackBytes)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c := New(Options{
+		GatewayURL:   srv.URL,
+		DeviceToken:  "tth_curia",
+		DeviceName:   "curia-box",
+		RootDir:      exec.Root(),
+		Workspaces:   exec.Workspaces(),
+		CuriaEnabled: true,
+		HTTPClient:   srv.Client(),
+		Executor:     exec,
+		OnConnected: func(_ protocol.HelloAckFrame) {
+			cancel()
+		},
+	})
+
+	if err := c.Run(ctx); err != nil {
+		t.Fatalf("client.Run: %v", err)
+	}
+
+	select {
+	case hello := <-gotHelloCh:
+		if !hello.CuriaEnabled {
+			t.Fatalf("expected hello.CuriaEnabled == true")
+		}
+		if len(hello.Capabilities) != len(protocol.AgentCapabilities)+len(protocol.CuriaCapabilities) {
+			t.Fatalf("expected %d capabilities, got %d: %+v",
+				len(protocol.AgentCapabilities)+len(protocol.CuriaCapabilities), len(hello.Capabilities), hello.Capabilities)
 		}
 	default:
 		t.Fatalf("did not receive hello frame")

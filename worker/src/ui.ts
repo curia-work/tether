@@ -13,7 +13,7 @@ export type DashboardTab = "devices" | "approvals" | "guide" | "settings";
 export const GOOGLE_SITE_VERIFICATION_TOKEN =
   "ZKQyHAkrF_0ZcPeu7XbfVpUAxxFo9QcTbVHdE-lSDxA";
 export const CONTACT_EMAIL = "root@kfd.me";
-export const GITHUB_REPO_URL = "https://github.com/wrfly/tether";
+export const GITHUB_REPO_URL = "https://github.com/curia-work/tether";
 export const LATEST_RELEASE_VERSION = "0.1.0";
 export const LATEST_RELEASE_TAG = `v${LATEST_RELEASE_VERSION}`;
 export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
@@ -2167,6 +2167,26 @@ export function renderApprovalDetailPage(
   if (a.summary.job_id) {
     detailRows.push(
       `<tr><th>${isZh ? "任务 ID" : "Job ID"}</th><td><code>${escapeHtml(a.summary.job_id)}</code></td></tr>`,
+    );
+  }
+  if (a.summary.target) {
+    detailRows.push(
+      `<tr><th>${isZh ? "Curia 目标" : "Curia Target"}</th><td><code>${escapeHtml(a.summary.target)}</code></td></tr>`,
+    );
+  }
+  if (a.summary.worker_name) {
+    detailRows.push(
+      `<tr><th>${isZh ? "Curia Worker" : "Curia Worker"}</th><td><code>${escapeHtml(a.summary.worker_name)}</code></td></tr>`,
+    );
+  }
+  if (a.summary.host) {
+    detailRows.push(
+      `<tr><th>${isZh ? "目标主机" : "Target Host"}</th><td><code>${escapeHtml(a.summary.host)}</code></td></tr>`,
+    );
+  }
+  if (a.summary.agent) {
+    detailRows.push(
+      `<tr><th>${isZh ? "Agent 引擎" : "Agent Engine"}</th><td><code>${escapeHtml(a.summary.agent)}</code></td></tr>`,
     );
   }
   if (a.summary.reason) {

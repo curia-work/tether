@@ -8,17 +8,18 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 
-	"github.com/wrfly/tether/agent/internal/client"
-	"github.com/wrfly/tether/agent/internal/config"
-	"github.com/wrfly/tether/agent/internal/protocol"
-	"github.com/wrfly/tether/agent/internal/service"
-	"github.com/wrfly/tether/agent/internal/tools"
+	"github.com/curia-work/tether/agent/internal/client"
+	"github.com/curia-work/tether/agent/internal/config"
+	"github.com/curia-work/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/service"
+	"github.com/curia-work/tether/agent/internal/tools"
 )
 
 // Version and Commit are overridden at release build time via -ldflags
@@ -162,23 +163,39 @@ func runUp(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 
 	var (
-		dirs       dirListFlag
-		name       string
-		serverURL  string
-		gatewayURL string
-		cfgFlag    string
+		dirs         dirListFlag
+		name         string
+		serverURL    string
+		gatewayURL   string
+		cfgFlag      string
+		curiaEnabled bool
+		curiaBin     string
 	)
 	fs.Var(&dirs, "dir", "Allowed workspace directory (repeatable; optional name=path alias; defaults to '.', use / for full filesystem)")
 	fs.StringVar(&name, "name", "", "Override machine display name")
 	fs.StringVar(&serverURL, "server", "", "Override Tether Gateway URL (alias for --gateway)")
 	fs.StringVar(&gatewayURL, "gateway", "", "Override Tether Gateway URL")
 	fs.StringVar(&cfgFlag, "config", "", "Path to config file (overrides TETHER_CONFIG)")
+	fs.BoolVar(&curiaEnabled, "curia", false, "Enable optional Tether x Curia collaboration bridge tools")
+	fs.StringVar(&curiaBin, "curia-bin", "", "Path to curia binary when --curia is enabled (defaults to 'curia' in PATH)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+
+	curiaBin = strings.TrimSpace(curiaBin)
+	if !curiaEnabled && curiaBin != "" {
+		return errors.New("--curia-bin requires --curia")
+	}
+	if curiaEnabled && curiaBin != "" {
+		resolvedBin, err := exec.LookPath(curiaBin)
+		if err != nil {
+			return fmt.Errorf("resolve --curia-bin %q: %w", curiaBin, err)
+		}
+		curiaBin = resolvedBin
 	}
 
 	cfgPath, err := config.ResolvePath(cfgFlag)
@@ -200,19 +217,28 @@ func runUp(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("parse --dir: %w", err)
 	}
-	exec, err := tools.NewLocalExecutorWithWorkspaces(specs)
+	exec, err := tools.NewLocalExecutorWithWorkspaces(specs, tools.LocalExecutorOptions{
+		Curia: tools.CuriaConfig{
+			Enabled: curiaEnabled,
+			Bin:     curiaBin,
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("initialize workspace roots: %w", err)
 	}
 
 	workspaces := exec.Workspaces()
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	curiaSuffix := ""
+	if curiaEnabled {
+		curiaSuffix = " curia=enabled"
+	}
 	if len(workspaces) == 1 {
-		fmt.Fprintf(stdout, "tether %s starting: machine=%q root=%q gateway=%s\n",
-			Version, targetName, exec.Root(), targetGateway)
+		fmt.Fprintf(stdout, "tether %s starting: machine=%q root=%q gateway=%s%s\n",
+			Version, targetName, exec.Root(), targetGateway, curiaSuffix)
 	} else {
-		fmt.Fprintf(stdout, "tether %s starting: machine=%q workspaces=[%s] gateway=%s\n",
-			Version, targetName, formatWorkspaceSummary(workspaces), targetGateway)
+		fmt.Fprintf(stdout, "tether %s starting: machine=%q workspaces=[%s] gateway=%s%s\n",
+			Version, targetName, formatWorkspaceSummary(workspaces), targetGateway, curiaSuffix)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -225,6 +251,7 @@ func runUp(args []string, stdout, stderr io.Writer) error {
 		DeviceName:   targetName,
 		RootDir:      exec.Root(),
 		Workspaces:   workspaces,
+		CuriaEnabled: curiaEnabled,
 		AgentVersion: Version,
 		Logger:       logger,
 		Executor:     exec,
@@ -235,7 +262,7 @@ func runUp(args []string, stdout, stderr io.Writer) error {
 func runService(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(stdout, `Usage:
-  tether service install [--dir [NAME=]PATH]... [--name NAME] [--gateway URL] [--config PATH]
+  tether service install [--dir [NAME=]PATH]... [--name NAME] [--gateway URL] [--config PATH] [--curia] [--curia-bin PATH]
   tether service uninstall
   tether service status`)
 		return nil
@@ -247,23 +274,39 @@ func runService(args []string, stdout, stderr io.Writer) error {
 		fs.SetOutput(stderr)
 
 		var (
-			dirs       dirListFlag
-			name       string
-			serverURL  string
-			gatewayURL string
-			cfgFlag    string
+			dirs         dirListFlag
+			name         string
+			serverURL    string
+			gatewayURL   string
+			cfgFlag      string
+			curiaEnabled bool
+			curiaBin     string
 		)
 		fs.Var(&dirs, "dir", "Allowed workspace directory for the background agent (repeatable; optional name=path alias; defaults to '.')")
 		fs.StringVar(&name, "name", "", "Override machine display name")
 		fs.StringVar(&serverURL, "server", "", "Override Tether Gateway URL (alias for --gateway)")
 		fs.StringVar(&gatewayURL, "gateway", "", "Override Tether Gateway URL")
 		fs.StringVar(&cfgFlag, "config", "", "Explicit config path to pass to background agent")
+		fs.BoolVar(&curiaEnabled, "curia", false, "Enable optional Tether x Curia collaboration bridge tools")
+		fs.StringVar(&curiaBin, "curia-bin", "", "Path to curia binary when --curia is enabled (defaults to 'curia' in PATH)")
 
 		if err := fs.Parse(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return nil
 			}
 			return err
+		}
+
+		curiaBin = strings.TrimSpace(curiaBin)
+		if !curiaEnabled && curiaBin != "" {
+			return errors.New("--curia-bin requires --curia")
+		}
+		if curiaEnabled && curiaBin != "" {
+			resolvedBin, err := exec.LookPath(curiaBin)
+			if err != nil {
+				return fmt.Errorf("resolve --curia-bin %q: %w", curiaBin, err)
+			}
+			curiaBin = resolvedBin
 		}
 
 		exePath, err := os.Executable()
@@ -288,12 +331,14 @@ func runService(args []string, stdout, stderr io.Writer) error {
 		}
 
 		spec := service.Spec{
-			BinaryPath: exePath,
-			Name:       name,
-			Dir:        tools.ExtractDirPath(absDirs[0]),
-			Dirs:       absDirs,
-			GatewayURL: firstNonEmpty(serverURL, gatewayURL),
-			ConfigPath: cfgFlag,
+			BinaryPath:   exePath,
+			Name:         name,
+			Dir:          tools.ExtractDirPath(absDirs[0]),
+			Dirs:         absDirs,
+			GatewayURL:   firstNonEmpty(serverURL, gatewayURL),
+			ConfigPath:   cfgFlag,
+			CuriaEnabled: curiaEnabled,
+			CuriaBin:     curiaBin,
 		}
 		mgr, err := service.DefaultManager()
 		if err != nil {

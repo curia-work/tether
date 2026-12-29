@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/protocol"
 )
 
 const maxEditFileBytes int64 = 16 * 1024 * 1024 // 16 MiB safety cap for in-memory edit

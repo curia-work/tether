@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/protocol"
 )
 
 const maxSymlinkHops = 40
@@ -297,15 +297,18 @@ func (g *PathGuard) isWithinRoot(resolved string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// LocalExecutor executes all 7 local Tether tools confined to a MultiPathGuard.
+// LocalExecutor executes local Tether tools confined to a MultiPathGuard
+// and optional Curia bridge tools when enabled via --curia.
 type LocalExecutor struct {
 	guard *MultiPathGuard
 	jobs  *JobManager
+	curia CuriaConfig
 }
 
 // LocalExecutorOptions configures LocalExecutor behavior.
 type LocalExecutorOptions struct {
 	JobManagerOptions JobManagerOptions
+	Curia             CuriaConfig
 }
 
 // NewLocalExecutor constructs a LocalExecutor rooted at a single dir.
@@ -319,14 +322,24 @@ func NewLocalExecutorWithWorkspaces(specs []WorkspaceSpec, opts ...LocalExecutor
 	if err != nil {
 		return nil, err
 	}
-	var jmOpts JobManagerOptions
+	var (
+		jmOpts JobManagerOptions
+		curia  CuriaConfig
+	)
 	if len(opts) > 0 {
 		jmOpts = opts[0].JobManagerOptions
+		curia = opts[0].Curia
 	}
 	return &LocalExecutor{
 		guard: guard,
 		jobs:  NewJobManager(jmOpts),
+		curia: curia,
 	}, nil
+}
+
+// CuriaEnabled reports whether optional Curia bridge tools are enabled on this executor.
+func (e *LocalExecutor) CuriaEnabled() bool {
+	return e.curia.Enabled
 }
 
 // Root returns the canonical primary (first) root directory enforced by this executor.
@@ -385,6 +398,16 @@ func (e *LocalExecutor) Execute(ctx context.Context, call protocol.ToolCallFrame
 		out, err = e.execBash(ctx, args)
 	case protocol.ToolBashStatus:
 		out, err = e.execBashStatus(ctx, args)
+	case protocol.ToolCuriaStatus:
+		out, err = e.execCuriaStatus(ctx, args)
+	case protocol.ToolCuriaPeek:
+		out, err = e.execCuriaPeek(ctx, args)
+	case protocol.ToolCuriaQueueShow:
+		out, err = e.execCuriaQueueShow(ctx, args)
+	case protocol.ToolCuriaSend:
+		out, err = e.execCuriaSend(ctx, args)
+	case protocol.ToolCuriaSpawn:
+		out, err = e.execCuriaSpawn(ctx, args)
 	default:
 		err = &protocol.ProtocolError{
 			Code:    protocol.ErrInvalidArgument,

@@ -12,7 +12,7 @@ All wire formats, tool schemas, error codes, and database schemas referenced her
 | :--- | :--- | :--- |
 | **Execution Model** | **BYO Machine** (Bring Your Own Machine) only; no cloud sandboxes | Zero cloud compute/container isolation cost; users work directly on their real local environment and repos. |
 | **Target Client** | Works with **Gemini Custom Apps (MCP)** (`gemini.google.com` + Gemini mobile app) & MCP clients | Enables focused handling of Streamable HTTP, ≥4 KiB OAuth `state`, honest Tool Annotations, and ~30s HTTP timeouts. |
-| **Approval UX** | **Honest MCP Tool Annotations** (`destructiveHint: true`) + optional **3-State BYOK AI Reviewer & Out-of-Band Web Approval** | All mutating/exec tools (`write`/`edit`/`bash`/`bash_cancel`) always declare honest destructive hints; optional BYOK Gemini API 3-state reviewer (`allow`/`ask`/`deny`) escalates uncertain calls to `/approvals/<id>`. |
+| **Approval UX** | **Honest MCP Tool Annotations** (`destructiveHint: true`) + optional **3-State BYOK AI Reviewer & Out-of-Band Web Approval** | All mutating/exec tools (`write`/`edit`/`bash`/`bash_cancel`/`curia_send`/`curia_spawn`) always declare honest destructive hints; optional BYOK Gemini API 3-state reviewer (`allow`/`ask`/`deny`) escalates uncertain calls to `/approvals/<id>`. |
 | **Endpoint Topology** | **Single shared MCP URL** (`https://<host>/mcp`) + optional `machine` tool parameter | Users configure OAuth in Gemini once; adding or renaming machines requires zero Gemini changes. |
 | **Cloud Runtime** | **Cloudflare Workers + Durable Objects (SQLite + WebSocket Hibernation) + D1 + KV** | Global edge TLS termination, zero ops, near-zero idle cost for long-lived WebSockets. |
 | **Local Agent** | **Single static Go binary (`tether`)** | Trivial distribution across macOS, Linux, and headless servers; low memory footprint. |
@@ -47,11 +47,11 @@ Deployed as a single Cloudflare Worker (`tether-gateway`) with four bindings:
 
 ### 2.2 Local Agent CLI (`/agent`)
 
-Single Go binary (`github.com/wrfly/tether/agent`) with four subcommands:
+Single Go binary (`github.com/curia-work/tether/agent`) with four subcommands:
 
 - `tether login [--gateway URL] [--name NAME]`: Runs Device Flow (`POST /api/device/code` → prints `verification_uri_complete` & `user_code` → polls `POST /api/device/token`) and writes per-machine credentials to `~/.config/tether/config.json` (`0600` permissions).
-- `tether up [--name NAME] [--dir [ALIAS=]PATH]... [--gateway URL]`: Connects outbound WSS to `/agent/connect`, completes `hello` (reporting `root_dir` + `workspaces`) / `hello_ack`, sends plain-text `"ping"` every 30s, executes incoming `tool_call` frames strictly within the configured `--dir` roots (`MultiPathGuard`), and reconnects on drop with exponential backoff + jitter.
-- `tether service install [--dir [ALIAS=]PATH]... | uninstall | status`: Generates and manages a user-level background service (`~/Library/LaunchAgents/io.tether.agent.plist` on macOS via `launchd`, `~/.config/systemd/user/tether.service` on Linux via `systemd --user`).
+- `tether up [--name NAME] [--dir [ALIAS=]PATH]... [--gateway URL] [--curia] [--curia-bin PATH]`: Connects outbound WSS to `/agent/connect`, completes `hello` (reporting `root_dir`, `workspaces`, and optional `curia_enabled` / `curia_*` capabilities) / `hello_ack`, sends plain-text `"ping"` every 30s, executes incoming `tool_call` frames strictly within the configured `--dir` roots (`MultiPathGuard`), and reconnects on drop with exponential backoff + jitter.
+- `tether service install [--dir [ALIAS=]PATH]... [--curia] [--curia-bin PATH] | uninstall | status`: Generates and manages a user-level background service (`~/Library/LaunchAgents/io.tether.agent.plist` on macOS via `launchd`, `~/.config/systemd/user/tether.service` on Linux via `systemd --user`).
 - `tether version`: Prints binary version, protocol version, OS/arch, and Go runtime version.
 
 ---
@@ -95,22 +95,36 @@ Gemini                Gateway Worker              UserHubDO (userId)            
 
 ### 3.2 Machine Resolution Algorithm (Inside `UserHubDO`)
 
-For all 7 machine-bound tools (`read`, `glob`, `grep`, `write`, `edit`, `bash`, `bash_status`):
+For all machine-bound tools (`read`, `glob`, `grep`, `write`, `edit`, `bash`, `bash_status`, `bash_cancel`, and the 5 optional `curia_*` tools):
 
-1. Collect currently connected WebSockets via `this.ctx.getWebSockets()`. Each socket has a deserialized attachment `{ deviceId, name, ... }`.
+1. Collect currently connected WebSockets via `this.ctx.getWebSockets()`. Each socket has a deserialized attachment `{ deviceId, name, curiaEnabled, ... }`.
 2. If `machine` parameter is provided:
    - Match by exact `device_id` first, then case-insensitive exact `name` against the user's registered machines.
    - If no registered machine matches → `MACHINE_NOT_FOUND`.
    - If matched machine has no active WebSocket → `MACHINE_OFFLINE`.
+   - For `curia_*` tools: if the matched online machine did not advertise `curia_enabled: true` → `CURIA_NOT_ENABLED` (with actionable instructions to restart with `tether up --curia`).
 3. If `machine` parameter is omitted:
-   - Look for the machine marked `is_default = 1` in DO SQLite `machines`.
-   - If the default machine is online → route to it.
-   - If the default machine is offline (or none is marked default):
-     - If **exactly 1** machine is currently online → route to that sole online machine.
-     - If **0** machines are online → `NO_MACHINES_ONLINE`.
-     - If **>1** machines are online → `AMBIGUOUS_MACHINE` (error message lists online machine names so Gemini can select one or call `list_machines`).
+   - For standard tools: prefer the online default machine; otherwise if **exactly 1** machine is online route to it, `0` → `NO_MACHINES_ONLINE`, `>1` → `AMBIGUOUS_MACHINE`.
+   - For `curia_*` tools: filter online candidates to machines with `curia_enabled: true`:
+     - If **0** online machines have Curia enabled → `CURIA_NOT_ENABLED` (or `NO_MACHINES_ONLINE` when zero machines are online).
+     - If the online default machine has Curia enabled → route to it.
+     - Else if **exactly 1** online machine has Curia enabled → route directly to that sole Curia-enabled machine (even when other non-Curia machines are online).
+     - Else (`>1` Curia-enabled machines online) → `AMBIGUOUS_MACHINE` listing only the Curia-enabled online machines.
 
-### 3.3 Streamable HTTP Transport Notes
+### 3.3 Optional Tether × Curia Collaboration Bridge (`--curia`)
+
+Tether supports an opt-in, zero-hard-dependency bridge to a local [Curia](https://github.com/curia-work/curia) multi-agent orchestrator when started with `tether up --curia` (or `tether service install --curia`):
+
+- **Backward-Compatible Capability Negotiation**: Older or default Agents omit `curia_enabled` (defaulting to `false`) and experience zero behavior changes. Agents launched with `--curia` advertise `curia_enabled: true` plus the 5 `curia_*` tools in `hello.capabilities`.
+- **Read/Write Stratification & Honest Annotations**:
+  - Read-only tools (`curia_status`, `curia_peek`, `curia_queue_show`) declare `readOnlyHint: true, destructiveHint: false` and bypass AI review.
+  - Mutating tools (`curia_send`, `curia_spawn`) declare `readOnlyHint: false, destructiveHint: true`, require `reason`, and pass through the exact same BYOK 3-state AI reviewer + out-of-band `/approvals/<id>` Web approval gate (with `computeExecArgsHash` tamper protection).
+- **Safe Local Execution (Zero Shell Concatenation)**:
+  - CLI subcommands (`status`, `queue list`, `notice list`, `show`, `peek`, `send`, `spawn --no-wait`) run exclusively via Go `exec.CommandContext` argument arrays with strict regex/integer validation and stdin delivery for message/task bodies; all outputs remain capped at 64 KiB UTF-8-safely and never persist in cloud storage.
+  - `curia_send(target="secretary")` delivers messages via Curia's official loopback-only daemon HTTP API (`POST http://127.0.0.1:<port>/api/secretary/chat` authenticated with `$CURIA_HOME/daemon.token`, discovered via `$CURIA_HOME/daemon.json`), enforcing loopback-only SSRF protection.
+  - Local `curia_spawn(dir=...)` validates directory containment through Tether's `MultiPathGuard`; remote `--host` paths enforce strict absolute non-traversal validation.
+
+### 3.4 Streamable HTTP Transport Notes
 
 - Endpoint: `/mcp` supporting `POST /mcp` (JSON-RPC requests/notifications), `GET /mcp` (returns `405 Method Not Allowed` unless SSE streaming is explicitly enabled later; stateless JSON responses over `POST /mcp` are fully compliant with MCP Streamable HTTP 2025-03-26 and avoid holding long-lived Worker HTTP streams).
 - `DELETE /mcp`: Returns `204 No Content` (stateless session cleanup acknowledgment).

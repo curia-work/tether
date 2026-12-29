@@ -38,9 +38,28 @@ export const TOOL_NAMES = [
   "write",
   "edit",
   "bash",
+  "curia_status",
+  "curia_peek",
+  "curia_queue_show",
+  "curia_send",
+  "curia_spawn",
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
+
+export const CURIA_TOOL_NAMES = [
+  "curia_status",
+  "curia_peek",
+  "curia_queue_show",
+  "curia_send",
+  "curia_spawn",
+] as const;
+
+export type CuriaToolName = (typeof CURIA_TOOL_NAMES)[number];
+
+export function isCuriaToolName(tool: ToolName | string): tool is CuriaToolName {
+  return (CURIA_TOOL_NAMES as readonly string[]).includes(tool);
+}
 
 export const AGENT_TOOL_NAMES = [
   "read",
@@ -50,6 +69,11 @@ export const AGENT_TOOL_NAMES = [
   "write",
   "edit",
   "bash",
+  "curia_status",
+  "curia_peek",
+  "curia_queue_show",
+  "curia_send",
+  "curia_spawn",
 ] as const;
 
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
@@ -80,6 +104,8 @@ export const ERROR_CODES = {
   APPROVAL_DENIED: "APPROVAL_DENIED",
   APPROVAL_MISMATCH: "APPROVAL_MISMATCH",
   APPROVAL_EXPIRED: "APPROVAL_EXPIRED",
+  CURIA_NOT_ENABLED: "CURIA_NOT_ENABLED",
+  CURIA_UNAVAILABLE: "CURIA_UNAVAILABLE",
   INTERNAL_ERROR: "INTERNAL_ERROR",
 } as const;
 
@@ -104,7 +130,14 @@ export const APPROVAL_SYNC_WAIT_MS = 12_000; // Short sync wait inside ~30s MCP 
 export const APPROVAL_TTL_MS = 5 * 60 * 1000; // 5 minutes ephemeral pending approval TTL
 export const SESSION_ALLOW_TTL_MS = 30 * 60 * 1000; // 30 minutes session allowlist TTL
 
-export const REVIEWED_TOOL_NAMES = ["write", "edit", "bash", "bash_cancel"] as const;
+export const REVIEWED_TOOL_NAMES = [
+  "write",
+  "edit",
+  "bash",
+  "bash_cancel",
+  "curia_send",
+  "curia_spawn",
+] as const;
 export type ReviewedToolName = (typeof REVIEWED_TOOL_NAMES)[number];
 
 export function isReviewerErrorPolicy(value: unknown): value is ReviewerErrorPolicy {
@@ -144,6 +177,10 @@ export interface PendingApprovalSummary {
   command?: string;
   cwd?: string;
   job_id?: string;
+  target?: string;
+  worker_name?: string;
+  host?: string;
+  agent?: string;
   reason?: string;
   preview?: string;
   preview_truncated?: boolean;
@@ -194,6 +231,7 @@ export interface MachineInfo {
   arch?: string;
   root_dir?: string;
   workspaces?: WorkspaceInfo[];
+  curia_enabled?: boolean;
   agent_version?: string;
   connected_at?: string;
   last_seen_at?: string;
@@ -213,7 +251,8 @@ export interface HelloFrame {
   root_dir: string;
   workspaces?: WorkspaceInfo[];
   agent_version: string;
-  capabilities: AgentToolName[];
+  capabilities: Array<AgentToolName | "curia">;
+  curia_enabled?: boolean;
 }
 
 export interface HelloAckFrame {
@@ -360,7 +399,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "list_machines",
     description:
-      "List all machines registered to your Tether account with online status, default flag, OS/arch, primary root_dir, and all authorized workspaces ([{ name, path }]).",
+      "List all machines registered to your Tether account with online status, default flag, OS/arch, primary root_dir, authorized workspaces ([{ name, path }]), and whether Curia bridge is enabled (curia_enabled).",
     inputSchema: {
       type: "object",
       properties: {},
@@ -699,6 +738,180 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       destructiveHint: true,
       idempotentHint: false,
       openWorldHint: true,
+    },
+  },
+  {
+    name: "curia_status",
+    description:
+      "Query local Curia status on a --curia-enabled machine: active workers (optionally including shelved workers), pending decision queue, notices/todos, and agy quota summary.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        include_shelved: {
+          type: "boolean",
+          default: false,
+          description: "If true, include shelved Curia workers in the status output.",
+        },
+        machine: MACHINE_PROPERTY,
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "curia_peek",
+    description:
+      "Inspect recent terminal screen and progress summary of a running Curia worker on a --curia-enabled machine.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        worker: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+          pattern: "^[a-z0-9][a-z0-9-]{0,31}$",
+          description: "Curia worker name (lowercase letters, digits, dashes).",
+        },
+        lines: {
+          type: "integer",
+          minimum: 1,
+          maximum: 500,
+          default: 40,
+          description: "Number of recent lines to capture from the worker pane.",
+        },
+        machine: MACHINE_PROPERTY,
+      },
+      required: ["worker"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "curia_queue_show",
+    description:
+      "Inspect full details of a specific Curia decision/notice item by integer number, or list the Curia decision queue on a --curia-enabled machine.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        number: {
+          type: "integer",
+          minimum: 1,
+          maximum: 999999,
+          description: "Optional positive integer item number to show in full via `curia show <number>`.",
+        },
+        include_all: {
+          type: "boolean",
+          default: false,
+          description: "When number is omitted, list all queue sections (`curia queue list --all`).",
+        },
+        machine: MACHINE_PROPERTY,
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "curia_send",
+    description:
+      "Send a message or instruction to the Curia secretary (via local Curia daemon) or a running Curia worker (via `curia send <worker>` stdin) on a --curia-enabled machine.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+          pattern: "^(secretary|[a-z0-9][a-z0-9-]{0,31})$",
+          description: "Recipient: 'secretary' or a running Curia worker name.",
+        },
+        message: {
+          type: "string",
+          minLength: 1,
+          maxLength: MAX_TOOL_OUTPUT_BYTES,
+          description: "Message body delivered verbatim to the secretary or worker.",
+        },
+        reason: REASON_PROPERTY,
+        machine: MACHINE_PROPERTY,
+        approval_id: APPROVAL_ID_PROPERTY,
+      },
+      required: ["target", "message", "reason"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "curia_spawn",
+    description:
+      "Spawn a new Curia worker on a --curia-enabled machine (or remote SSH host configured in Curia) with the task delivered safely via stdin.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+          pattern: "^[a-z0-9][a-z0-9-]{0,31}$",
+          description: "New Curia worker name (lowercase letters, digits, dashes; cannot be 'secretary').",
+        },
+        task: {
+          type: "string",
+          minLength: 1,
+          maxLength: MAX_TOOL_OUTPUT_BYTES,
+          description: "Task brief delivered to the new worker via stdin.",
+        },
+        dir: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description:
+            "Optional working directory. For local workers, must resolve inside an authorized Tether --dir workspace; for remote --host workers, must be an absolute path without '..' traversal.",
+        },
+        host: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+          description: "Optional Curia remote SSH host alias.",
+        },
+        agent: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+          pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$",
+          description: "Optional Curia agent engine (e.g. 'agy', 'claude', 'codex', 'cursor').",
+        },
+        reason: REASON_PROPERTY,
+        machine: MACHINE_PROPERTY,
+        approval_id: APPROVAL_ID_PROPERTY,
+      },
+      required: ["name", "task", "reason"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
     },
   },
 ] as const;

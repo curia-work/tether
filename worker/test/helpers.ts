@@ -346,6 +346,8 @@ export async function connectMockAgent(
     root_dir?: string;
     workspaces?: WorkspaceInfo[];
     agent_version?: string;
+    curia_enabled?: boolean;
+    capabilities?: Array<AgentToolName | "curia">;
   },
 ): Promise<ConnectedAgent> {
   const res = await exports.default.fetch(`${TEST_ORIGIN}/agent/connect`, {
@@ -434,15 +436,21 @@ export async function connectMockAgent(
     root_dir: helloOpts.root_dir ?? helloOpts.workspaces?.[0]?.path ?? "/Users/alice/workspace",
     ...(helloOpts.workspaces ? { workspaces: helloOpts.workspaces } : {}),
     agent_version: helloOpts.agent_version ?? "0.1.0",
-    capabilities: [
-      "read",
-      "glob",
-      "grep",
-      "write",
-      "edit",
-      "bash",
-      "bash_status",
-    ] as AgentToolName[],
+    ...(helloOpts.curia_enabled !== undefined ? { curia_enabled: helloOpts.curia_enabled } : {}),
+    capabilities:
+      helloOpts.capabilities ??
+      ([
+        "read",
+        "glob",
+        "grep",
+        "write",
+        "edit",
+        "bash",
+        "bash_status",
+        ...(helloOpts.curia_enabled
+          ? ["curia_status", "curia_peek", "curia_queue_show", "curia_send", "curia_spawn"]
+          : []),
+      ] as AgentToolName[]),
   };
   ws.send(JSON.stringify(hello));
   const helloAck = await nextMessage<HelloAckFrame>();

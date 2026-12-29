@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/protocol"
 )
 
 func TestToolsRejectOrSkipFIFO(t *testing.T) {

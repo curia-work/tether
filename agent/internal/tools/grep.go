@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/protocol"
 )
 
 const (

@@ -4,13 +4,13 @@
 # the SHA-256 checksum strictly, and installs `tether` to ~/.local/bin by default.
 #
 # Usage:
-#   curl -fsSL https://tether.kfd.me/install.sh | sh
-#   TETHER_VERSION=v0.1.0 curl -fsSL https://tether.kfd.me/install.sh | sh
-#   TETHER_INSTALL_DIR=/usr/local/bin curl -fsSL https://tether.kfd.me/install.sh | sh
+#   curl -fsSL https://tether.curia.work/install.sh | sh
+#   TETHER_VERSION=v0.1.0 curl -fsSL https://tether.curia.work/install.sh | sh
+#   TETHER_INSTALL_DIR=/usr/local/bin curl -fsSL https://tether.curia.work/install.sh | sh
 
 set -eu
 
-REPO="${TETHER_REPO:-wrfly/tether}"
+REPO="${TETHER_REPO:-curia-work/tether}"
 VERSION="${TETHER_VERSION:-latest}"
 INSTALL_DIR="${TETHER_INSTALL_DIR:-$HOME/.local/bin}"
 
@@ -37,7 +37,7 @@ Usage:
 Environment variables:
   TETHER_VERSION       Release tag to install (default: latest, e.g. v0.1.0)
   TETHER_INSTALL_DIR   Target directory for the tether binary (default: ~/.local/bin)
-  TETHER_REPO          GitHub repository (default: wrfly/tether)
+  TETHER_REPO          GitHub repository (default: curia-work/tether)
 EOF
 }
 
@@ -231,4 +231,4 @@ log ""
 log "Next steps:"
 log "  1. tether login"
 log "  2. tether up --dir ./your-project"
-log "  3. Add https://tether.kfd.me/mcp in Gemini -> Settings -> Connected Apps"
+log "  3. Add https://tether.curia.work/mcp in Gemini -> Settings -> Connected Apps"

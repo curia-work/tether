@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wrfly/tether/agent/internal/client"
-	"github.com/wrfly/tether/agent/internal/config"
-	"github.com/wrfly/tether/agent/internal/service"
+	"github.com/curia-work/tether/agent/internal/client"
+	"github.com/curia-work/tether/agent/internal/config"
+	"github.com/curia-work/tether/agent/internal/service"
 )
 
 func TestCLIVersionAndHelp(t *testing.T) {
@@ -124,5 +124,31 @@ func TestRepeatedDirListFlag(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "repeatable") {
 		t.Fatalf("expected repeatable --dir help in up --help, got:\n%s", errBuf.String())
+	}
+}
+
+func TestCuriaCLIFlagsValidationAndDefaultGateway(t *testing.T) {
+	if config.DefaultGatewayURL != "https://tether.curia.work" {
+		t.Fatalf("expected DefaultGatewayURL https://tether.curia.work, got %q", config.DefaultGatewayURL)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"up", "--curia-bin", "/usr/bin/curia"}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--curia-bin requires --curia") {
+		t.Fatalf("expected --curia-bin without --curia to fail, got err=%v", err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"service", "install", "--curia-bin", "/usr/bin/curia"}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--curia-bin requires --curia") {
+		t.Fatalf("expected service install --curia-bin without --curia to fail, got err=%v", err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"up", "--help"}, &out, &errBuf); err != nil {
+		t.Fatalf("up --help failed: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "-curia") {
+		t.Fatalf("expected up --help to mention --curia, got:\n%s", errBuf.String())
 	}
 }

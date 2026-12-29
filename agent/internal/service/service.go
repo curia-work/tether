@@ -25,13 +25,15 @@ const (
 
 // Spec defines the parameters embedded in a launchd plist or systemd unit.
 type Spec struct {
-	BinaryPath string
-	Name       string
-	Dir        string
-	Dirs       []string
-	GatewayURL string
-	ConfigPath string
-	LogDir     string
+	BinaryPath   string
+	Name         string
+	Dir          string
+	Dirs         []string
+	GatewayURL   string
+	ConfigPath   string
+	LogDir       string
+	CuriaEnabled bool
+	CuriaBin     string
 }
 
 // StatusInfo summarizes the installed and runtime state of the background service.
@@ -301,6 +303,12 @@ func buildUpArgs(spec Spec) []string {
 	if strings.TrimSpace(spec.ConfigPath) != "" {
 		args = append(args, "--config", spec.ConfigPath)
 	}
+	if spec.CuriaEnabled {
+		args = append(args, "--curia")
+		if strings.TrimSpace(spec.CuriaBin) != "" {
+			args = append(args, "--curia-bin", strings.TrimSpace(spec.CuriaBin))
+		}
+	}
 	return args
 }
 
@@ -390,6 +398,7 @@ func validateSpec(spec Spec) error {
 		"GatewayURL": spec.GatewayURL,
 		"ConfigPath": spec.ConfigPath,
 		"LogDir":     spec.LogDir,
+		"CuriaBin":   spec.CuriaBin,
 	}
 	for k, v := range fields {
 		if strings.ContainsAny(v, "\r\n\x00") {

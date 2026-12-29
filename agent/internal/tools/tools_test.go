@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/protocol"
 )
 
 func mustExec(t *testing.T, exec *LocalExecutor, tool protocol.ToolName, args map[string]any) protocol.ToolResultFrame {

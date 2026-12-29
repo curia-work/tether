@@ -1,4 +1,4 @@
-module github.com/wrfly/tether/agent
+module github.com/curia-work/tether/agent
 
 go 1.25.0
 

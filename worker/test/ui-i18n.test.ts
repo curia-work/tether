@@ -433,7 +433,7 @@ describe("Home UI, Brand Icons, Navigation Layout & Bilingual i18n", () => {
     expect(scriptText.startsWith("#!/bin/sh\n")).toBe(true);
     expect(scriptText).toContain("SHA256SUMS");
     expect(scriptText).toContain("TETHER_INSTALL_DIR");
-    expect(scriptText).toContain("wrfly/tether");
+    expect(scriptText).toContain("curia-work/tether");
     expect(scriptText).toContain("WSL2");
 
     // HEAD /install.sh returns empty body with matching Content-Length
