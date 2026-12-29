@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/curia-work/tether/agent/internal/protocol"
 )
@@ -66,6 +69,14 @@ case "$sub" in
         printf 'line %%04d: 协作桥接输出测试 payload 0123456789abcdef\n' "$i"
         i=$((i + 1))
       done
+    elif [ "$worker" = "big-stderr" ]; then
+      # Emit >40 KiB of multi-byte UTF-8 stderr and exit non-zero
+      i=0
+      while [ "$i" -lt 1200 ]; do
+        printf 'err-line %%04d: 诊断错误详情超长输出测试 0123456789abcdef\n' "$i" >&2
+        i=$((i + 1))
+      done
+      exit 1
     else
       printf 'peek worker=%%s args=%%s %%s' "$worker" "${3:-}" "${4:-}"
     fi
@@ -419,8 +430,10 @@ func TestCuriaSendToSecretaryViaLocalDaemonHTTP(t *testing.T) {
 	}
 
 	var receivedText string
+	var requestCount int
 	var statusToReturn = http.StatusOK
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
 		if r.Method != http.MethodPost || r.URL.Path != "/api/secretary/chat" {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -511,6 +524,7 @@ func TestCuriaSendToSecretaryViaLocalDaemonHTTP(t *testing.T) {
 
 	// 3. Reject non-loopback daemon URL (SSRF guard)
 	badInfo, _ := json.Marshal(map[string]any{
+		"pid":        os.Getpid(),
 		"url":        "http://169.254.169.254:17830",
 		"token_file": tokenFile,
 	})
@@ -530,7 +544,97 @@ func TestCuriaSendToSecretaryViaLocalDaemonHTTP(t *testing.T) {
 		t.Fatalf("expected non-loopback daemon URL to be rejected with CURIA_UNAVAILABLE, got %+v", res.Error)
 	}
 
-	// 4. Missing daemon.json returns CURIA_UNAVAILABLE
+	// 4. Reject daemon URL with embedded userinfo (even on loopback) without sending Bearer token
+	beforeCount := requestCount
+	parsedSrv, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userinfoURL := fmt.Sprintf("http://attacker:secret@%s", parsedSrv.Host)
+	userinfoBytes, _ := json.Marshal(map[string]any{
+		"pid":        os.Getpid(),
+		"url":        userinfoURL,
+		"token_file": tokenFile,
+	})
+	if err := os.WriteFile(filepath.Join(curiaHome, "daemon.json"), userinfoBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res = exec.Execute(context.Background(), protocol.ToolCallFrame{
+		CallID: "sec-userinfo",
+		Tool:   protocol.ToolCuriaSend,
+		Args: map[string]any{
+			"target":  "secretary",
+			"message": "ping",
+			"reason":  "test userinfo rejection",
+		},
+	})
+	if res.OK || res.Error == nil || res.Error.Code != protocol.ErrCuriaUnavailable {
+		t.Fatalf("expected URL with userinfo to be rejected with CURIA_UNAVAILABLE, got %+v", res.Error)
+	}
+	if requestCount != beforeCount {
+		t.Fatalf("expected no HTTP request to be sent when URL contains userinfo")
+	}
+
+	// 5. Reject missing/non-positive PID in daemon.json without sending Bearer token
+	for _, badPID := range []int{0, -42} {
+		pidBytes, _ := json.Marshal(map[string]any{
+			"pid":        badPID,
+			"url":        srv.URL,
+			"token_file": tokenFile,
+		})
+		if err := os.WriteFile(filepath.Join(curiaHome, "daemon.json"), pidBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res = exec.Execute(context.Background(), protocol.ToolCallFrame{
+			CallID: fmt.Sprintf("sec-bad-pid-%d", badPID),
+			Tool:   protocol.ToolCuriaSend,
+			Args: map[string]any{
+				"target":  "secretary",
+				"message": "ping",
+				"reason":  "test invalid pid",
+			},
+		})
+		if res.OK || res.Error == nil || res.Error.Code != protocol.ErrCuriaUnavailable {
+			t.Fatalf("expected pid=%d to be rejected with CURIA_UNAVAILABLE, got %+v", badPID, res.Error)
+		}
+		if requestCount != beforeCount {
+			t.Fatalf("expected no HTTP request to be sent when pid=%d", badPID)
+		}
+	}
+
+	// 6. Reject stale/dead PID in daemon.json without sending Bearer token to reused port
+	if runtime.GOOS != "windows" {
+		deadCmd := osexec.Command("/bin/sh", "-c", "exit 0")
+		if err := deadCmd.Run(); err != nil {
+			t.Fatalf("spawn short-lived process for dead pid: %v", err)
+		}
+		deadPID := deadCmd.Process.Pid
+		deadBytes, _ := json.Marshal(map[string]any{
+			"pid":        deadPID,
+			"url":        srv.URL,
+			"token_file": tokenFile,
+		})
+		if err := os.WriteFile(filepath.Join(curiaHome, "daemon.json"), deadBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res = exec.Execute(context.Background(), protocol.ToolCallFrame{
+			CallID: "sec-dead-pid",
+			Tool:   protocol.ToolCuriaSend,
+			Args: map[string]any{
+				"target":  "secretary",
+				"message": "ping",
+				"reason":  "test stale pid",
+			},
+		})
+		if res.OK || res.Error == nil || res.Error.Code != protocol.ErrCuriaUnavailable {
+			t.Fatalf("expected dead pid=%d to be rejected with CURIA_UNAVAILABLE, got %+v", deadPID, res.Error)
+		}
+		if requestCount != beforeCount {
+			t.Fatalf("expected no HTTP request to be sent when daemon pid=%d is dead", deadPID)
+		}
+	}
+
+	// 7. Missing daemon.json returns CURIA_UNAVAILABLE
 	_ = os.Remove(filepath.Join(curiaHome, "daemon.json"))
 	res = exec.Execute(context.Background(), protocol.ToolCallFrame{
 		CallID: "sec-4",
@@ -543,6 +647,47 @@ func TestCuriaSendToSecretaryViaLocalDaemonHTTP(t *testing.T) {
 	})
 	if res.OK || res.Error == nil || res.Error.Code != protocol.ErrCuriaUnavailable {
 		t.Fatalf("expected CURIA_UNAVAILABLE when daemon.json missing, got %+v", res.Error)
+	}
+}
+
+func TestCuriaNonZeroExitTruncatesOversizedStderrSafely(t *testing.T) {
+	root := t.TempDir()
+	fakeBin, _ := writeFakeCuria(t)
+
+	exec, err := NewLocalExecutor(root, LocalExecutorOptions{
+		Curia: CuriaConfig{
+			Enabled: true,
+			Bin:     fakeBin,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := exec.Execute(context.Background(), protocol.ToolCallFrame{
+		CallID: "err-big-stderr",
+		Tool:   protocol.ToolCuriaPeek,
+		Args:   map[string]any{"worker": "big-stderr"},
+	})
+	if res.OK {
+		t.Fatalf("expected non-zero curia exit to fail")
+	}
+	if res.Error == nil || res.Error.Code != protocol.ErrInternalError {
+		t.Fatalf("expected INTERNAL_ERROR, got %+v", res.Error)
+	}
+	prefix := "curia peek failed: "
+	if !strings.HasPrefix(res.Error.Message, prefix) {
+		t.Fatalf("expected message prefix %q, got %q", prefix, res.Error.Message[:min(64, len(res.Error.Message))])
+	}
+	detail := strings.TrimPrefix(res.Error.Message, prefix)
+	if len(detail) > maxCuriaErrDetailBytes {
+		t.Fatalf("expected truncated error detail <= %d bytes, got %d", maxCuriaErrDetailBytes, len(detail))
+	}
+	if !strings.Contains(detail, "... [truncated:") {
+		t.Fatalf("expected truncation notice in error detail, got tail: %q", detail[max(0, len(detail)-120):])
+	}
+	if !utf8.ValidString(res.Error.Message) {
+		t.Fatalf("expected error message to remain valid UTF-8 after truncation")
 	}
 }
 

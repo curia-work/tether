@@ -28,6 +28,7 @@ const (
 	maxCuriaTextBytes         = 65536
 	maxCuriaDirBytes          = 512
 	maxCuriaSubprocessOutCap  = 256 * 1024 // cap subprocess stdout/stderr before 64 KiB protocol truncation
+	maxCuriaErrDetailBytes    = 8 * 1024   // cap non-zero exit error detail in ProtocolError.Message
 	defaultCuriaDaemonTimeout = 15 * time.Second
 )
 
@@ -261,6 +262,7 @@ func (e *LocalExecutor) runCuriaCmd(ctx context.Context, stdinText string, args 
 		if detail == "" {
 			detail = err.Error()
 		}
+		detail, _, _ = protocol.TruncateOutput(detail, maxCuriaErrDetailBytes)
 		return "", &protocol.ProtocolError{
 			Code:    protocol.ErrInternalError,
 			Message: fmt.Sprintf("curia %s failed: %s", firstArgOrEmpty(args), detail),
@@ -511,6 +513,15 @@ func (e *LocalExecutor) sendToCuriaSecretary(ctx context.Context, message string
 			Message: fmt.Sprintf("invalid Curia daemon discovery file %s: %v", daemonJSONPath, err),
 		}
 	}
+	if info.PID <= 0 || !isProcessAlive(info.PID) {
+		return toolOutput{}, &protocol.ProtocolError{
+			Code: protocol.ErrCuriaUnavailable,
+			Message: fmt.Sprintf(
+				"Curia daemon discovery file %s refers to non-running pid %d; restart daemon with `curia daemon start`",
+				daemonJSONPath, info.PID,
+			),
+		}
+	}
 
 	baseURL := strings.TrimSpace(info.URL)
 	if baseURL == "" {
@@ -525,7 +536,14 @@ func (e *LocalExecutor) sendToCuriaSecretary(ctx context.Context, message string
 		baseURL = fmt.Sprintf("http://%s:%d", host, port)
 	}
 	parsedURL, err := url.Parse(baseURL)
-	if err != nil || parsedURL.Scheme != "http" || parsedURL.Host == "" || !isLoopbackHostname(parsedURL.Hostname()) {
+	if err != nil ||
+		parsedURL.Scheme != "http" ||
+		parsedURL.Host == "" ||
+		parsedURL.User != nil ||
+		parsedURL.Opaque != "" ||
+		parsedURL.RawQuery != "" ||
+		parsedURL.Fragment != "" ||
+		!isLoopbackHostname(parsedURL.Hostname()) {
 		return toolOutput{}, &protocol.ProtocolError{
 			Code:    protocol.ErrCuriaUnavailable,
 			Message: fmt.Sprintf("refusing non-loopback or invalid Curia daemon URL %q", baseURL),
@@ -624,6 +642,7 @@ func (e *LocalExecutor) sendToCuriaSecretary(ctx context.Context, message string
 		} else if reason, ok := respObj["reason"].(string); ok && strings.TrimSpace(reason) != "" {
 			detail = reason
 		}
+		detail, _, _ = protocol.TruncateOutput(detail, maxCuriaErrDetailBytes)
 		return toolOutput{}, &protocol.ProtocolError{
 			Code:    protocol.ErrInternalError,
 			Message: fmt.Sprintf("Curia secretary is busy or blocked by TUI guard (HTTP 409): %s", detail),
@@ -634,6 +653,7 @@ func (e *LocalExecutor) sendToCuriaSecretary(ctx context.Context, message string
 		if msg, ok := respObj["error"].(string); ok && strings.TrimSpace(msg) != "" {
 			detail = msg
 		}
+		detail, _, _ = protocol.TruncateOutput(detail, maxCuriaErrDetailBytes)
 		return toolOutput{}, &protocol.ProtocolError{
 			Code:    protocol.ErrInternalError,
 			Message: fmt.Sprintf("Curia daemon /api/secretary/chat returned HTTP %d: %s", resp.StatusCode, detail),

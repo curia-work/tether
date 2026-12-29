@@ -186,17 +186,11 @@ func runUp(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	curiaBin = strings.TrimSpace(curiaBin)
-	if !curiaEnabled && curiaBin != "" {
-		return errors.New("--curia-bin requires --curia")
+	resolvedCuriaBin, err := resolveCuriaBinFlag(curiaEnabled, curiaBin)
+	if err != nil {
+		return err
 	}
-	if curiaEnabled && curiaBin != "" {
-		resolvedBin, err := exec.LookPath(curiaBin)
-		if err != nil {
-			return fmt.Errorf("resolve --curia-bin %q: %w", curiaBin, err)
-		}
-		curiaBin = resolvedBin
-	}
+	curiaBin = resolvedCuriaBin
 
 	cfgPath, err := config.ResolvePath(cfgFlag)
 	if err != nil {
@@ -297,17 +291,11 @@ func runService(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 
-		curiaBin = strings.TrimSpace(curiaBin)
-		if !curiaEnabled && curiaBin != "" {
-			return errors.New("--curia-bin requires --curia")
+		resolvedCuriaBin, err := resolveCuriaBinFlag(curiaEnabled, curiaBin)
+		if err != nil {
+			return err
 		}
-		if curiaEnabled && curiaBin != "" {
-			resolvedBin, err := exec.LookPath(curiaBin)
-			if err != nil {
-				return fmt.Errorf("resolve --curia-bin %q: %w", curiaBin, err)
-			}
-			curiaBin = resolvedBin
-		}
+		curiaBin = resolvedCuriaBin
 
 		exePath, err := os.Executable()
 		if err != nil {
@@ -381,6 +369,25 @@ func runService(args []string, stdout, stderr io.Writer) error {
 	default:
 		return fmt.Errorf("unknown service subcommand %q (expected install, uninstall, or status)", args[0])
 	}
+}
+
+func resolveCuriaBinFlag(curiaEnabled bool, rawCuriaBin string) (string, error) {
+	curiaBin := strings.TrimSpace(rawCuriaBin)
+	if !curiaEnabled && curiaBin != "" {
+		return "", errors.New("--curia-bin requires --curia")
+	}
+	if !curiaEnabled || curiaBin == "" {
+		return "", nil
+	}
+	resolvedBin, err := exec.LookPath(curiaBin)
+	if err != nil {
+		return "", fmt.Errorf("resolve --curia-bin %q: %w", curiaBin, err)
+	}
+	absBin, err := filepath.Abs(resolvedBin)
+	if err != nil {
+		return "", fmt.Errorf("resolve absolute --curia-bin %q: %w", resolvedBin, err)
+	}
+	return absBin, nil
 }
 
 func resolveLoginGatewayURL(serverURL, gatewayURL, envGateway, existingGateway string) string {

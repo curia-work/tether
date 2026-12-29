@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -150,5 +153,91 @@ func TestCuriaCLIFlagsValidationAndDefaultGateway(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "-curia") {
 		t.Fatalf("expected up --help to mention --curia, got:\n%s", errBuf.String())
+	}
+}
+
+func TestResolveCuriaBinFlagResolvesRelativePathToAbsolute(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable permission bit test requires Unix")
+	}
+
+	tmpDir := t.TempDir()
+	binDir := filepath.Join(tmpDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	fakeCuria := filepath.Join(binDir, "curia")
+	if err := os.WriteFile(fakeCuria, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake curia: %v", err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWD)
+	})
+
+	// 1. Disabled --curia with --curia-bin fails.
+	if _, err := resolveCuriaBinFlag(false, "./bin/curia"); err == nil || !strings.Contains(err.Error(), "--curia-bin requires --curia") {
+		t.Fatalf("expected --curia-bin without --curia to fail, got %v", err)
+	}
+
+	// 2. Enabled --curia with empty --curia-bin returns empty string.
+	if got, err := resolveCuriaBinFlag(true, "   "); err != nil || got != "" {
+		t.Fatalf("expected empty curia-bin to succeed as empty, got (%q, %v)", got, err)
+	}
+
+	// 3. Relative --curia-bin path is converted to an absolute path for systemd/launchd service specs.
+	gotRel, err := resolveCuriaBinFlag(true, "./bin/curia")
+	if err != nil {
+		t.Fatalf("resolveCuriaBinFlag(./bin/curia) failed: %v", err)
+	}
+	if !filepath.IsAbs(gotRel) {
+		t.Fatalf("expected absolute path, got %q", gotRel)
+	}
+	wantAbs, err := filepath.Abs(fakeCuria)
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+	if gotRel != wantAbs {
+		t.Fatalf("resolved relative curia-bin mismatch: got %q, want %q", gotRel, wantAbs)
+	}
+
+	// 4. Bare binary name resolved from PATH is also returned as an absolute path.
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	gotPath, err := resolveCuriaBinFlag(true, "curia")
+	if err != nil {
+		t.Fatalf("resolveCuriaBinFlag(curia via PATH) failed: %v", err)
+	}
+	if !filepath.IsAbs(gotPath) || gotPath != wantAbs {
+		t.Fatalf("expected absolute path %q from PATH, got %q", wantAbs, gotPath)
+	}
+
+	// 5. Verify rendered systemd unit & launchd plist embed the resolved absolute path (never ./bin/curia).
+	spec := service.Spec{
+		BinaryPath:   "/usr/local/bin/tether",
+		Dir:          tmpDir,
+		Dirs:         []string{tmpDir},
+		CuriaEnabled: true,
+		CuriaBin:     gotRel,
+	}
+	unit, err := service.RenderSystemdUnit(spec)
+	if err != nil {
+		t.Fatalf("RenderSystemdUnit: %v", err)
+	}
+	if !strings.Contains(unit, fmt.Sprintf(`"--curia" "--curia-bin" %q`, wantAbs)) {
+		t.Fatalf("expected absolute --curia-bin %q in systemd unit:\n%s", wantAbs, unit)
+	}
+	plist, err := service.RenderLaunchdPlist(spec)
+	if err != nil {
+		t.Fatalf("RenderLaunchdPlist: %v", err)
+	}
+	if !strings.Contains(plist, fmt.Sprintf("<string>%s</string>", wantAbs)) {
+		t.Fatalf("expected absolute --curia-bin %q in launchd plist:\n%s", wantAbs, plist)
 	}
 }
