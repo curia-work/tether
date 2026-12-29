@@ -257,3 +257,34 @@ func TestManagerInstallStatusUninstallTempDirLinuxAndDarwin(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderCuriaFlagsSystemdAndLaunchd(t *testing.T) {
+	spec := Spec{
+		BinaryPath:   "/usr/local/bin/tether",
+		Dir:          "/home/alice/repos",
+		CuriaEnabled: true,
+		CuriaBin:     "/home/alice/.local/bin/curia",
+	}
+
+	unit, err := RenderSystemdUnit(spec)
+	if err != nil {
+		t.Fatalf("RenderSystemdUnit: %v", err)
+	}
+	if !strings.Contains(unit, `"--curia" "--curia-bin" "/home/alice/.local/bin/curia"`) {
+		t.Fatalf("systemd unit missing curia flags:\n%s", unit)
+	}
+
+	plist, err := RenderLaunchdPlist(spec)
+	if err != nil {
+		t.Fatalf("RenderLaunchdPlist: %v", err)
+	}
+	if !strings.Contains(plist, "<string>--curia</string>") || !strings.Contains(plist, "<string>--curia-bin</string>") || !strings.Contains(plist, "<string>/home/alice/.local/bin/curia</string>") {
+		t.Fatalf("launchd plist missing curia flags:\n%s", plist)
+	}
+
+	bad := spec
+	bad.CuriaBin = "/usr/bin/curia\nExecStart=/bin/evil"
+	if _, err := RenderSystemdUnit(bad); err == nil {
+		t.Fatalf("expected error on newline injection in CuriaBin")
+	}
+}

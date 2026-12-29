@@ -12,7 +12,7 @@ import (
 
 // DefaultGatewayURL is the default Tether Gateway endpoint used by `tether login`
 // when no --gateway/--server flag, TETHER_GATEWAY env var, or saved gateway_url is set.
-const DefaultGatewayURL = "https://tether.kfd.me"
+const DefaultGatewayURL = "https://tether.curia.work"
 
 // EnvGatewayURL overrides the default gateway URL when set.
 const EnvGatewayURL = "TETHER_GATEWAY"

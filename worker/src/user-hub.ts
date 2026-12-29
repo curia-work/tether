@@ -12,6 +12,7 @@ import {
   HEARTBEAT_INTERVAL_SEC,
   HEARTBEAT_PING_TEXT,
   HEARTBEAT_PONG_TEXT,
+  isCuriaToolName,
   isReviewerErrorPolicy,
   isValidReviewerModel,
   MAX_REVIEWER_CUSTOM_RULES_LENGTH,
@@ -121,6 +122,7 @@ export interface MachineSocketAttachment {
   arch?: string;
   rootDir?: string;
   workspaces?: WorkspaceInfo[];
+  curiaEnabled?: boolean;
   agentVersion?: string;
   connectedAt: string;
   connectedAtMs?: number;
@@ -137,6 +139,7 @@ interface MachineRow {
   arch: string | null;
   root_dir: string | null;
   workspaces_json: string | null;
+  curia_enabled: number;
   agent_version: string | null;
   online: number;
   connected_at: string | null;
@@ -269,6 +272,7 @@ export interface UpsertMachineInput {
   arch?: string;
   root_dir?: string;
   workspaces?: WorkspaceInfo[];
+  curia_enabled?: boolean;
   agent_version?: string;
   online?: boolean;
   connected_at?: string;
@@ -340,6 +344,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
         arch TEXT,
         root_dir TEXT,
         workspaces_json TEXT,
+        curia_enabled INTEGER NOT NULL DEFAULT 0 CHECK (curia_enabled IN (0, 1)),
         agent_version TEXT,
         online INTEGER NOT NULL DEFAULT 0 CHECK (online IN (0, 1)),
         connected_at TEXT,
@@ -419,12 +424,17 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       );
     }
 
-    // Idempotently backfill workspaces_json column on pre-existing machines tables.
+    // Idempotently backfill workspaces_json and curia_enabled columns on pre-existing machines tables.
     const machineCols = this.ctx.storage.sql
       .exec<{ name: string }>("PRAGMA table_info(machines)")
       .toArray();
     if (!machineCols.some((c) => c.name === "workspaces_json")) {
       this.ctx.storage.sql.exec("ALTER TABLE machines ADD COLUMN workspaces_json TEXT");
+    }
+    if (!machineCols.some((c) => c.name === "curia_enabled")) {
+      this.ctx.storage.sql.exec(
+        "ALTER TABLE machines ADD COLUMN curia_enabled INTEGER NOT NULL DEFAULT 0",
+      );
     }
   }
 
@@ -530,6 +540,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       arch: sanitizeMeta(arch, MAX_META_SHORT_LENGTH) ?? existingRow?.arch ?? undefined,
       rootDir: sanitizeMeta(existingRow?.root_dir, MAX_ROOT_DIR_LENGTH),
       workspaces: existingWorkspaces,
+      curiaEnabled: existingRow ? existingRow.curia_enabled === 1 : false,
       agentVersion:
         sanitizeMeta(agentVersion, MAX_META_SHORT_LENGTH) ?? existingRow?.agent_version ?? undefined,
       connectedAt: now,
@@ -578,12 +589,18 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       input.workspaces !== undefined
         ? JSON.stringify(input.workspaces)
         : (existing?.workspaces_json ?? null);
+    const nextCuriaEnabled =
+      input.curia_enabled !== undefined
+        ? input.curia_enabled
+          ? 1
+          : 0
+        : (existing?.curia_enabled ?? 0);
 
     this.ctx.storage.sql.exec(
       `INSERT INTO machines (
-        device_id, name, is_default, os, arch, root_dir, workspaces_json, agent_version,
+        device_id, name, is_default, os, arch, root_dir, workspaces_json, curia_enabled, agent_version,
         online, connected_at, last_seen_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(device_id) DO UPDATE SET
         name = excluded.name,
         is_default = excluded.is_default,
@@ -591,6 +608,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
         arch = COALESCE(excluded.arch, machines.arch),
         root_dir = COALESCE(excluded.root_dir, machines.root_dir),
         workspaces_json = COALESCE(excluded.workspaces_json, machines.workspaces_json),
+        curia_enabled = excluded.curia_enabled,
         agent_version = COALESCE(excluded.agent_version, machines.agent_version),
         online = excluded.online,
         connected_at = COALESCE(excluded.connected_at, machines.connected_at),
@@ -603,6 +621,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       input.arch ?? existing?.arch ?? null,
       input.root_dir ?? existing?.root_dir ?? null,
       nextWorkspacesJson,
+      nextCuriaEnabled,
       input.agent_version ?? existing?.agent_version ?? null,
       online ? 1 : 0,
       input.connected_at ?? existing?.connected_at ?? null,
@@ -792,7 +811,8 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       agentTool = params.tool as AgentToolName;
     }
 
-    const resolved = this.resolveTargetMachine(requestedMachine);
+    const requireCuria = isCuriaToolName(params.tool);
+    const resolved = this.resolveTargetMachine(requestedMachine, { requireCuria });
     if (!resolved.ok) {
       const durationMs = Date.now() - startedAt;
       logEvent("warn", "mcp_tool_invoked", {
@@ -926,12 +946,15 @@ export class UserHubDO extends DurableObject<TetherEnv> {
    * Resolves the target online machine without invoking any tool yet,
    * so MCP review and out-of-band approval can bind to an exact device_id.
    */
-  async resolveTargetMachineInfo(requestedMachine?: string): Promise<ResolveTargetMachineResult> {
+  async resolveTargetMachineInfo(
+    requestedMachine?: string,
+    options?: { requireCuria?: boolean },
+  ): Promise<ResolveTargetMachineResult> {
     const trimmed =
       typeof requestedMachine === "string" && requestedMachine.trim().length > 0
         ? requestedMachine.trim()
         : undefined;
-    const resolved = this.resolveTargetMachine(trimmed);
+    const resolved = this.resolveTargetMachine(trimmed, options);
     if (!resolved.ok) {
       return {
         ok: false,
@@ -1738,6 +1761,13 @@ export class UserHubDO extends DurableObject<TetherEnv> {
     const rootDir = rawRootDir ?? workspaces?.[0]?.path;
     const agentVersion =
       sanitizeMeta(frame.agent_version, MAX_META_SHORT_LENGTH) ?? latestAttachment.agentVersion;
+    const curiaEnabled =
+      frame.curia_enabled === true ||
+      (Array.isArray(frame.capabilities) &&
+        frame.capabilities.some(
+          (cap) =>
+            cap === "curia" || (typeof cap === "string" && isCuriaToolName(cap)),
+        ));
 
     const updatedAttachment: MachineSocketAttachment = {
       ...latestAttachment,
@@ -1746,6 +1776,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       arch,
       rootDir,
       workspaces,
+      curiaEnabled,
       agentVersion,
     };
     try {
@@ -1762,6 +1793,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       arch,
       root_dir: rootDir,
       workspaces,
+      curia_enabled: curiaEnabled,
       agent_version: agentVersion,
       online: true,
       connected_at: attachment.connectedAt,
@@ -2038,15 +2070,55 @@ export class UserHubDO extends DurableObject<TetherEnv> {
     return map;
   }
 
+  private isMachineCuriaEnabled(
+    entry: { ws: WebSocket; attachment: MachineSocketAttachment },
+    row?: MachineRow,
+  ): boolean {
+    if (typeof entry.attachment.curiaEnabled === "boolean") {
+      return entry.attachment.curiaEnabled;
+    }
+    return row?.curia_enabled === 1;
+  }
+
   private resolveTargetMachine(
     requestedMachine?: string,
+    options?: { requireCuria?: boolean },
   ):
     | { ok: true; ws: WebSocket; deviceId: string; machineName: string }
     | { ok: false; error: ProtocolError; deviceId?: string; machineName?: string } {
+    const requireCuria = Boolean(options?.requireCuria);
     const liveMap = this.getLiveSocketMap();
     const rows = this.ctx.storage.sql
       .exec<MachineRow>("SELECT * FROM machines ORDER BY is_default DESC, name ASC")
       .toArray();
+    const rowsById = new Map(rows.map((r) => [r.device_id, r]));
+
+    const checkCuriaOrReturn = (
+      deviceId: string,
+      machineName: string,
+      live: { ws: WebSocket; attachment: MachineSocketAttachment },
+      row?: MachineRow,
+    ):
+      | { ok: true; ws: WebSocket; deviceId: string; machineName: string }
+      | { ok: false; error: ProtocolError; deviceId?: string; machineName?: string } => {
+      if (requireCuria && !this.isMachineCuriaEnabled(live, row)) {
+        return {
+          ok: false,
+          deviceId,
+          machineName,
+          error: {
+            code: ERROR_CODES.CURIA_NOT_ENABLED,
+            message: `Machine '${machineName}' does not have the Curia bridge enabled. Restart Tether on '${machineName}' with \`tether up --curia\` (or \`tether service install --curia\`).`,
+          },
+        };
+      }
+      return {
+        ok: true,
+        ws: live.ws,
+        deviceId,
+        machineName,
+      };
+    };
 
     if (requestedMachine) {
       // 1. Exact match by device_id (globally unique primary key)
@@ -2080,12 +2152,11 @@ export class UserHubDO extends DurableObject<TetherEnv> {
         // Fallback check against live attachments in case row wasn't created yet
         const liveById = liveMap.get(requestedMachine);
         if (liveById) {
-          return {
-            ok: true,
-            ws: liveById.ws,
-            deviceId: requestedMachine,
-            machineName: liveById.attachment.name,
-          };
+          return checkCuriaOrReturn(
+            requestedMachine,
+            liveById.attachment.name,
+            liveById,
+          );
         }
         const targetLower = requestedMachine.toLowerCase();
         const liveByName = Array.from(liveMap.entries()).filter(
@@ -2106,12 +2177,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
         }
         if (liveByName.length === 1) {
           const [deviceId, entry] = liveByName[0];
-          return {
-            ok: true,
-            ws: entry.ws,
-            deviceId,
-            machineName: entry.attachment.name,
-          };
+          return checkCuriaOrReturn(deviceId, entry.attachment.name, entry);
         }
         return {
           ok: false,
@@ -2135,15 +2201,75 @@ export class UserHubDO extends DurableObject<TetherEnv> {
         };
       }
 
-      return {
-        ok: true,
-        ws: live.ws,
-        deviceId: matchedRow.device_id,
-        machineName: matchedRow.name,
-      };
+      return checkCuriaOrReturn(matchedRow.device_id, matchedRow.name, live, matchedRow);
     }
 
     // `machine` parameter omitted:
+    if (liveMap.size === 0) {
+      return {
+        ok: false,
+        error: {
+          code: ERROR_CODES.NO_MACHINES_ONLINE,
+          message:
+            "No Tether machines are currently online. Run `tether up` on your machine and try again.",
+        },
+      };
+    }
+
+    // For curia_* tools, filter online candidates to machines with Curia bridge enabled.
+    if (requireCuria) {
+      const curiaOnline = Array.from(liveMap.entries()).filter(([deviceId, entry]) =>
+        this.isMachineCuriaEnabled(entry, rowsById.get(deviceId)),
+      );
+      if (curiaOnline.length === 0) {
+        const onlineNames = Array.from(liveMap.entries())
+          .map(([deviceId, entry]) => rowsById.get(deviceId)?.name ?? entry.attachment.name)
+          .sort();
+        return {
+          ok: false,
+          error: {
+            code: ERROR_CODES.CURIA_NOT_ENABLED,
+            message: `No online Tether machine has the Curia bridge enabled (online: ${onlineNames.join(", ")}). Start Tether with \`tether up --curia\` on your Curia host.`,
+          },
+        };
+      }
+
+      const defaultRow = rows.find((r) => r.is_default === 1);
+      if (defaultRow) {
+        const defaultCuria = curiaOnline.find(([deviceId]) => deviceId === defaultRow.device_id);
+        if (defaultCuria) {
+          return {
+            ok: true,
+            ws: defaultCuria[1].ws,
+            deviceId: defaultRow.device_id,
+            machineName: defaultRow.name,
+          };
+        }
+      }
+
+      if (curiaOnline.length === 1) {
+        const [deviceId, entry] = curiaOnline[0];
+        const row = rowsById.get(deviceId);
+        return {
+          ok: true,
+          ws: entry.ws,
+          deviceId,
+          machineName: row?.name ?? entry.attachment.name,
+        };
+      }
+
+      const curiaNames = curiaOnline
+        .map(([deviceId, entry]) => rowsById.get(deviceId)?.name ?? entry.attachment.name)
+        .sort();
+      return {
+        ok: false,
+        error: {
+          code: ERROR_CODES.AMBIGUOUS_MACHINE,
+          message: `Multiple Curia-enabled machines are online (${curiaNames.join(", ")}) and no online default machine has Curia enabled. Specify the 'machine' parameter or call list_machines.`,
+        },
+      };
+    }
+
     // 1. Prefer online default machine.
     const defaultRow = rows.find((r) => r.is_default === 1);
     if (defaultRow) {
@@ -2170,19 +2296,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       };
     }
 
-    // 3. Zero machines online.
-    if (liveMap.size === 0) {
-      return {
-        ok: false,
-        error: {
-          code: ERROR_CODES.NO_MACHINES_ONLINE,
-          message:
-            "No Tether machines are currently online. Run `tether up` on your machine and try again.",
-        },
-      };
-    }
-
-    // 4. Multiple machines online and no online default set.
+    // 3. Multiple machines online and no online default set.
     const onlineNames = Array.from(liveMap.entries())
       .map(([deviceId, entry]) => {
         const row = rows.find((r) => r.device_id === deviceId);
@@ -2230,6 +2344,7 @@ export class UserHubDO extends DurableObject<TetherEnv> {
       arch: row.arch ?? undefined,
       root_dir: row.root_dir ?? workspaces?.[0]?.path,
       workspaces,
+      curia_enabled: row.curia_enabled === 1,
       agent_version: row.agent_version ?? undefined,
       connected_at: row.connected_at ?? undefined,
       last_seen_at: row.last_seen_at ?? undefined,

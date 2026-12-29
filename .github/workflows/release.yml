@@ -126,16 +126,16 @@ jobs:
           ### One-Click Install (macOS & Linux)
 
           \`\`\`sh
-          curl -fsSL https://tether.kfd.me/install.sh | sh
+          curl -fsSL https://tether.curia.work/install.sh | sh
           \`\`\`
 
           Pin this exact version:
 
           \`\`\`sh
-          TETHER_VERSION=${TAG} curl -fsSL https://tether.kfd.me/install.sh | sh
+          TETHER_VERSION=${TAG} curl -fsSL https://tether.curia.work/install.sh | sh
           \`\`\`
 
-          - **Download & Install Page:** https://tether.kfd.me/releases
+          - **Download & Install Page:** https://tether.curia.work/releases
           - **Supported Platforms:** Linux (\`amd64\`, \`arm64\`) and macOS (\`Apple Silicon arm64\`, \`Intel amd64\`).
           - **Windows Note:** Native Windows binaries are not yet available; Windows users are recommended to run Tether inside **WSL2** using the Linux installer above.
 

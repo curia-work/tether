@@ -58,16 +58,21 @@ Any change to tool schemas, wire frame fields, error codes, or database schemas 
 | 7 | `write` | Local Agent | `false` | `true` | `false` | `false` | **Yes** | Optional | Optional |
 | 8 | `edit` | Local Agent | `false` | `true` | `false` | `false` | **Yes** | Optional | Optional |
 | 9 | `bash` | Local Agent | `false` | `true` | `false` | `true` | **Yes** | Optional | Optional |
+| 10 | `curia_status` | Local Agent (`--curia`) | `true` | `false` | `true` | `false` | No | Optional | No |
+| 11 | `curia_peek` | Local Agent (`--curia`) | `true` | `false` | `true` | `false` | No | Optional | No |
+| 12 | `curia_queue_show` | Local Agent (`--curia`) | `true` | `false` | `true` | `false` | No | Optional | No |
+| 13 | `curia_send` | Local Agent (`--curia`) | `false` | `true` | `false` | `false` | **Yes** | Optional | No |
+| 14 | `curia_spawn` | Local Agent (`--curia`) | `false` | `true` | `false` | `false` | **Yes** | Optional | No |
 
 #### Honest Static Tool Annotations (`tools/list`)
 
-Tether ALWAYS returns the honest static annotations table above. Mutating and execution tools (`write`, `edit`, `bash`, `bash_cancel`) ALWAYS declare `readOnlyHint: false, destructiveHint: true`; Tether never spoofs read-only hints to bypass client confirmation dialogs.
+Tether ALWAYS returns the honest static annotations table above. Mutating and execution tools (`write`, `edit`, `bash`, `bash_cancel`, `curia_send`, `curia_spawn`) ALWAYS declare `readOnlyHint: false, destructiveHint: true`; Tether never spoofs read-only hints to bypass client confirmation dialogs.
 
 #### Optional BYOK 3-State AI Auto-Reviewer & Out-of-Band Web Approval (`tools/call`)
 
-When `reviewer_enabled = true` for the authenticated user, mutating/execution tool calls (`write`, `edit`, `bash`, `bash_cancel`) are evaluated by Google Gemini REST API (`POST https://generativelanguage.googleapis.com/v1beta/models/${reviewer_model}:generateContent`, API key sent exclusively in the `x-goog-api-key` header, 8s timeout, `responseMimeType: "application/json"`) **before** forwarding to any local Agent:
+When `reviewer_enabled = true` for the authenticated user, mutating/execution tool calls (`write`, `edit`, `bash`, `bash_cancel`, `curia_send`, `curia_spawn`) are evaluated by Google Gemini REST API (`POST https://generativelanguage.googleapis.com/v1beta/models/${reviewer_model}:generateContent`, API key sent exclusively in the `x-goog-api-key` header, 8s timeout, `responseMimeType: "application/json"`) **before** forwarding to any local Agent:
 
-- Read-only tools (`list_machines`, `read`, `glob`, `grep`, `bash_status`) bypass AI review completely.
+- Read-only tools (`list_machines`, `read`, `glob`, `grep`, `bash_status`, `curia_status`, `curia_peek`, `curia_queue_show`) bypass AI review completely.
 - **3-State Verdicts**: `allow` (forward immediately), `ask` (escalate to out-of-band Web approval via `UserHubDO`), or `deny` (reject immediately with `REVIEW_DENIED`).
 - **Error Fallback Policy (`reviewer_error_policy`)**: Defaults to `ask` (escalate transient timeouts/API errors to human Web approval—never silently allow); configurable to `deny` (strict fail-closed). Missing or undecryptable API keys always fail closed with `REVIEW_ERROR`.
 - **Web Approval Flow (`/approvals/:id`)**: Waits up to 12s synchronously on an in-memory `UserHubDO` Promise; if not decided in time, returns `APPROVAL_REQUIRED` with a one-time 5-minute approval link bound to `(device_id, tool, canonicalExecArgsHash)`. Users may optionally check "allow similar operations for 30 minutes" to reduce hops on subsequent `ask` verdicts (`deny` verdicts are never bypassed).
@@ -112,6 +117,7 @@ Lists all machines registered to the authenticated user, along with online statu
           { "name": "api", "path": "/Users/alice/repos/api" },
           { "name": "web", "path": "/Users/alice/repos/web" }
         ],
+        "curia_enabled": true,
         "agent_version": "0.1.0",
         "connected_at": "2026-12-14T15:00:00Z",
         "last_seen_at": "2026-12-14T15:00:00Z"
@@ -280,6 +286,95 @@ Queries incremental output/status of a background `bash` job, or cancels it.
   ```
 - **Job States**: `"running" | "completed" | "failed" | "cancelled" | "timed_out"`.
 
+#### 9) `curia_status` (requires Agent `--curia`)
+Queries local Curia status by aggregating `curia status --active` (or `--all` when `include_shelved=true`), `curia queue list`, and `curia notice list`.
+
+- **Input Schema**:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "include_shelved": { "type": "boolean", "default": false },
+      "machine": { "type": "string", "minLength": 1 }
+    },
+    "additionalProperties": false
+  }
+  ```
+
+#### 10) `curia_peek` (requires Agent `--curia`)
+Captures recent pane output and live status of a Curia worker via `curia peek <worker> -n <lines>`.
+
+- **Input Schema**:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "worker": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
+      "lines": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40 },
+      "machine": { "type": "string", "minLength": 1 }
+    },
+    "required": ["worker"],
+    "additionalProperties": false
+  }
+  ```
+
+#### 11) `curia_queue_show` (requires Agent `--curia`)
+Shows a full Curia decision/notice item by positive integer number (`curia show <number>`), or lists the decision queue (`curia queue list [--all]`).
+
+- **Input Schema**:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "number": { "type": "integer", "minimum": 1, "maximum": 999999 },
+      "include_all": { "type": "boolean", "default": false },
+      "machine": { "type": "string", "minLength": 1 }
+    },
+    "additionalProperties": false
+  }
+  ```
+
+#### 12) `curia_send` (requires Agent `--curia`; destructive, reviewed)
+Sends a message to the Curia `secretary` (via local loopback Curia daemon `POST /api/secretary/chat` authenticated with `$CURIA_HOME/daemon.token`) or to a running worker (via `curia send <worker>` stdin).
+
+- **Input Schema**:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "target": { "type": "string", "pattern": "^(secretary|[a-z0-9][a-z0-9-]{0,31})$" },
+      "message": { "type": "string", "minLength": 1, "maxLength": 65536 },
+      "reason": { "type": "string", "minLength": 1 },
+      "machine": { "type": "string", "minLength": 1 },
+      "approval_id": { "type": "string", "minLength": 1 }
+    },
+    "required": ["target", "message", "reason"],
+    "additionalProperties": false
+  }
+  ```
+
+#### 13) `curia_spawn` (requires Agent `--curia`; destructive, reviewed)
+Spawns a new Curia worker via `curia spawn <name> --no-wait [--dir DIR] [--host HOST] [--agent AGENT]` with the task delivered via stdin.
+
+- **Input Schema**:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
+      "task": { "type": "string", "minLength": 1, "maxLength": 65536 },
+      "dir": { "type": "string", "minLength": 1, "maxLength": 512 },
+      "host": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" },
+      "agent": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$" },
+      "reason": { "type": "string", "minLength": 1 },
+      "machine": { "type": "string", "minLength": 1 },
+      "approval_id": { "type": "string", "minLength": 1 }
+    },
+    "required": ["name", "task", "reason"],
+    "additionalProperties": false
+  }
+  ```
+
 ### 2.4 64 KiB Truncation Rules
 
 1. The Agent measures the UTF-8 byte length of `tool_result.text`.
@@ -318,7 +413,7 @@ To avoid waking a hibernated `UserHubDO`, heartbeats MUST be exact plain-text We
 Every JSON text frame has a top-level string `type` discriminator.
 
 #### 1) `hello` (Agent → Gateway)
-Sent immediately after WebSocket open. `workspaces` is optional for backward compatibility with older single-root Agents (when omitted, `UserHubDO` synthesizes a single workspace entry from `root_dir`).
+Sent immediately after WebSocket open. `workspaces` and `curia_enabled` are optional for backward compatibility with older Agents (when `workspaces` is omitted, `UserHubDO` synthesizes a single workspace entry from `root_dir`; when `curia_enabled` is omitted, it defaults to `false`).
 
 ```json
 {
@@ -333,7 +428,8 @@ Sent immediately after WebSocket open. `workspaces` is optional for backward com
     { "name": "web", "path": "/Users/alice/repos/web" }
   ],
   "agent_version": "0.1.0",
-  "capabilities": ["read", "glob", "grep", "write", "edit", "bash", "bash_status"]
+  "capabilities": ["read", "glob", "grep", "write", "edit", "bash", "bash_status", "curia_status", "curia_peek", "curia_queue_show", "curia_send", "curia_spawn"],
+  "curia_enabled": true
 }
 ```
 
@@ -462,6 +558,8 @@ Protocol-level error outside a normal `tool_result`.
 | `TOOL_CANCELLED` | Agent | Tool call was cancelled via `tool_cancel` or `bash_status(cancel=true)`. |
 | `REVIEW_DENIED` | Gateway | Optional AI Auto-Reviewer explicitly returned `decision: "deny"`. |
 | `REVIEW_ERROR` | Gateway | Optional AI Auto-Reviewer failed closed (missing key, HTTP error, timeout, or invalid verdict). |
+| `CURIA_NOT_ENABLED` | Both | Target machine (or all online machines) does not have `--curia` enabled. |
+| `CURIA_UNAVAILABLE` | Agent | Local `curia` binary or local Curia daemon is unavailable or unreachable. |
 | `INTERNAL_ERROR` | Both | Unexpected internal failure. |
 
 ---
@@ -618,6 +716,7 @@ CREATE TABLE IF NOT EXISTS machines (
   arch TEXT,
   root_dir TEXT,
   workspaces_json TEXT,
+  curia_enabled INTEGER NOT NULL DEFAULT 0 CHECK (curia_enabled IN (0, 1)),
   agent_version TEXT,
   online INTEGER NOT NULL DEFAULT 0 CHECK (online IN (0, 1)),
   connected_at TEXT,

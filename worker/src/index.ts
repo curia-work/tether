@@ -33,7 +33,7 @@ import {
   handleSettingsTestReviewerPost,
   handleTermsGet,
 } from "./device-api";
-import { getPublicOrigin, isLoopbackHostname, logEvent, type TetherEnv } from "./env";
+import { getPublicOrigin, isDevMode, isLoopbackHostname, logEvent, type TetherEnv } from "./env";
 import { installScriptResponse } from "./install-script";
 import { mcpApiHandler } from "./mcp";
 import {
@@ -364,6 +364,7 @@ function createOAuthProvider(publicOrigin: string): OAuthProvider<TetherEnv> {
     requiredScopes: ["mcp:tools"],
     resourceMetadata: {
       resource: `${publicOrigin}/mcp`,
+      authorization_servers: [publicOrigin],
       resource_name: "Tether MCP Gateway",
     },
     accessTokenTTL: 3600,
@@ -398,6 +399,59 @@ function withMcpCorsHeaders(response: Response, request: Request): Response {
     statusText: response.statusText,
     headers,
   });
+}
+
+function isBrowserOrOAuthRedirectPath(pathname: string): boolean {
+  return (
+    pathname === "/" ||
+    pathname === "/login" ||
+    pathname === "/releases" ||
+    pathname === "/releases/" ||
+    pathname === "/privacy" ||
+    pathname === "/terms" ||
+    pathname === "/dashboard" ||
+    pathname.startsWith("/dashboard/") ||
+    pathname === "/device" ||
+    pathname.startsWith("/device/") ||
+    pathname === "/approvals" ||
+    pathname.startsWith("/approvals/") ||
+    pathname === "/authorize" ||
+    pathname.startsWith("/authorize/") ||
+    pathname.startsWith("/auth/") ||
+    pathname.startsWith("/oauth/login/") ||
+    pathname.startsWith("/oauth/callback/")
+  );
+}
+
+function isWellKnownOAuthMetadataPath(pathname: string): boolean {
+  return (
+    pathname === "/.well-known/oauth-protected-resource" ||
+    pathname.startsWith("/.well-known/oauth-protected-resource/") ||
+    pathname === "/.well-known/oauth-authorization-server" ||
+    pathname.startsWith("/.well-known/oauth-authorization-server/")
+  );
+}
+
+function redirectToCanonicalOrigin(
+  url: URL,
+  publicOrigin: string,
+  request: Request,
+  includeCors: boolean,
+): Response {
+  const target = `${publicOrigin}${url.pathname}${url.search}`;
+  const headers = new Headers({
+    Location: target,
+    "Cache-Control": "no-store",
+  });
+  if (includeCors) {
+    const origin = request.headers.get("Origin");
+    if (origin) {
+      headers.set("Access-Control-Allow-Origin", origin);
+      headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+      headers.set("Vary", "Origin");
+    }
+  }
+  return new Response(null, { status: 308, headers });
 }
 
 export default {
@@ -460,6 +514,26 @@ export default {
     }
 
     const publicOrigin = getPublicOrigin(request, env);
+    const isNonCanonicalOrigin =
+      !isLoopbackHostname(url.hostname) &&
+      !isDevMode(env) &&
+      url.origin !== publicOrigin;
+
+    // During multi-domain transitions (e.g., legacy tether.kfd.me -> canonical tether.curia.work),
+    // redirect browser/OAuth interactive entry points and OAuth discovery metadata to the canonical
+    // origin so host-only cookies, CSRF Origin checks, and RFC 9728 metadata stay consistent.
+    // Legacy agent/script passthrough endpoints (/health, /install.sh, /agent/connect,
+    // /api/device/code, /api/device/token) and already-issued token endpoints (POST /mcp,
+    // POST /oauth/token) remain directly accessible on the legacy domain.
+    if (isNonCanonicalOrigin && (request.method === "GET" || request.method === "HEAD")) {
+      if (isBrowserOrOAuthRedirectPath(url.pathname)) {
+        return redirectToCanonicalOrigin(url, publicOrigin, request, false);
+      }
+      if (isWellKnownOAuthMetadataPath(url.pathname)) {
+        return redirectToCanonicalOrigin(url, publicOrigin, request, true);
+      }
+    }
+
     const oauthProvider = createOAuthProvider(publicOrigin);
 
     // Serve RFC 9728 Protected Resource Metadata at both root and path-specific locations:
@@ -469,10 +543,28 @@ export default {
       url.pathname === "/.well-known/oauth-protected-resource" &&
       (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS")
     ) {
-      const rewrittenUrl = new URL(request.url);
+      const rewrittenUrl = new URL(
+        isNonCanonicalOrigin
+          ? `${publicOrigin}/.well-known/oauth-protected-resource/mcp`
+          : request.url,
+      );
       rewrittenUrl.pathname = "/.well-known/oauth-protected-resource/mcp";
       const rewrittenReq = new Request(rewrittenUrl.toString(), request);
       return oauthProvider.fetch(rewrittenReq, env, ctx);
+    }
+
+    // Preserve already-issued Bearer token passthrough on POST /mcp and token refresh on
+    // POST /oauth/token (plus CORS OPTIONS preflight) when reached via a legacy domain.
+    if (
+      isNonCanonicalOrigin &&
+      (url.pathname === "/mcp" ||
+        url.pathname === "/oauth/token" ||
+        url.pathname === "/oauth/register" ||
+        (request.method === "OPTIONS" && isWellKnownOAuthMetadataPath(url.pathname)))
+    ) {
+      const canonicalUrl = `${publicOrigin}${url.pathname}${url.search}`;
+      const canonicalReq = new Request(canonicalUrl, request);
+      return oauthProvider.fetch(canonicalReq, env, ctx);
     }
 
     return oauthProvider.fetch(request, env, ctx);

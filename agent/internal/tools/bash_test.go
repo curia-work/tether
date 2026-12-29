@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/protocol"
 )
 
 func TestBashSyncFastCompletion(t *testing.T) {

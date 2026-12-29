@@ -22,6 +22,9 @@ SANDBOX_DIR="${TMP_DIR}/sandbox"
 OUTSIDE_FILE="${TMP_DIR}/outside-secret.txt"
 AGENT_CONFIG="${TMP_DIR}/tether-config.json"
 TETHER_BIN="${TMP_DIR}/bin/tether"
+FAKE_CURIA_BIN="${TMP_DIR}/bin/fake-curia"
+FAKE_CURIA_HOME="${TMP_DIR}/curia-home"
+FAKE_CURIA_DAEMON_LOG="${TMP_DIR}/curia-daemon.log"
 WRANGLER_LOG="${TMP_DIR}/wrangler.log"
 LOGIN_LOG="${TMP_DIR}/tether-login.log"
 AGENT_LOG="${TMP_DIR}/tether-up.log"
@@ -30,6 +33,7 @@ STATE_JSON="${TMP_DIR}/state.json"
 WRANGLER_PID=""
 LOGIN_PID=""
 AGENT_PID=""
+CURIA_DAEMON_PID=""
 KEEP_TMP="${E2E_KEEP_TMP:-0}"
 
 log() {
@@ -90,13 +94,13 @@ force_kill_tree() {
 cleanup() {
   local exit_code=$?
   set +e
-  for pid in "${LOGIN_PID}" "${AGENT_PID}" "${WRANGLER_PID}"; do
+  for pid in "${LOGIN_PID}" "${AGENT_PID}" "${WRANGLER_PID}" "${CURIA_DAEMON_PID}"; do
     if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
       kill_tree "${pid}"
     fi
   done
   sleep 0.5
-  for pid in "${LOGIN_PID}" "${AGENT_PID}" "${WRANGLER_PID}"; do
+  for pid in "${LOGIN_PID}" "${AGENT_PID}" "${WRANGLER_PID}" "${CURIA_DAEMON_PID}"; do
     if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
       force_kill_tree "${pid}"
     fi
@@ -104,6 +108,7 @@ cleanup() {
   wait "${LOGIN_PID}" 2>/dev/null || true
   wait "${AGENT_PID}" 2>/dev/null || true
   wait "${WRANGLER_PID}" 2>/dev/null || true
+  wait "${CURIA_DAEMON_PID}" 2>/dev/null || true
 
   if [ "${KEEP_TMP}" != "1" ] && [ -d "${TMP_DIR}" ]; then
     rm -rf "${TMP_DIR}"
@@ -118,9 +123,92 @@ for cmd in go npx curl python3; do
   command -v "${cmd}" >/dev/null 2>&1 || fail "Missing required command: ${cmd}"
 done
 
-mkdir -p "${WRANGLER_STATE}" "${SANDBOX_DIR}" "$(dirname "${TETHER_BIN}")"
+mkdir -p "${WRANGLER_STATE}" "${SANDBOX_DIR}" "$(dirname "${TETHER_BIN}")" "${FAKE_CURIA_HOME}"
 printf 'TOP_SECRET_OUTSIDE_CONTENT_DO_NOT_LEAK\n' > "${OUTSIDE_FILE}"
 ln -s "${OUTSIDE_FILE}" "${SANDBOX_DIR}/escape-link"
+
+cat > "${FAKE_CURIA_BIN}" <<'CURIA_EOF'
+#!/bin/sh
+set -eu
+case "${1:-}" in
+  status)
+    printf 'alpha  agy  PROGRESS  1m  working on e2e\n$ today: $0.50 | agy: 95%%'
+    ;;
+  queue)
+    printf '#1 [todo] E2E decision item'
+    ;;
+  notice)
+    printf '#2 [notice] E2E notice item'
+    ;;
+  show)
+    printf 'Full detail for item #%s' "${2:-}"
+    ;;
+  peek)
+    printf 'peek:%s:%s:%s' "${2:-}" "${3:-}" "${4:-}"
+    ;;
+  send)
+    body="$(cat)"
+    printf 'sent to %s: %s' "${2:-}" "$body"
+    ;;
+  spawn)
+    body="$(cat)"
+    printf 'spawned %s (%s)' "${2:-}" "$body"
+    ;;
+  *)
+    printf 'unknown curia subcommand: %s\n' "${1:-}" >&2
+    exit 2
+    ;;
+esac
+CURIA_EOF
+chmod 755 "${FAKE_CURIA_BIN}"
+
+# Start a mock local Curia daemon HTTP server on 127.0.0.1 for /api/secretary/chat E2E
+python3 - "${FAKE_CURIA_HOME}" > "${FAKE_CURIA_DAEMON_LOG}" 2>&1 <<'PY' &
+import http.server
+import json
+import os
+import sys
+
+curia_home = sys.argv[1]
+token = "e2e-curia-daemon-token-9876543210"
+tok_file = os.path.join(curia_home, "daemon.token")
+with open(tok_file, "w", encoding="utf-8") as f:
+    f.write(token + "\n")
+os.chmod(tok_file, 0o600)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/api/secretary/chat":
+            self.send_response(404)
+            self.end_headers()
+            return
+        if self.headers.get("Authorization") != f"Bearer {token}":
+            self.send_response(401)
+            self.end_headers()
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        resp = json.dumps({"ok": True, "via": "umb", "session": "secretary", "echo": body.get("text", "")}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+    def log_message(self, fmt, *args):
+        pass
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+port = srv.server_address[1]
+with open(os.path.join(curia_home, "daemon.json"), "w", encoding="utf-8") as f:
+    json.dump({"pid": os.getpid(), "host": "127.0.0.1", "port": port, "url": f"http://127.0.0.1:{port}", "token_file": tok_file}, f)
+srv.serve_forever()
+PY
+CURIA_DAEMON_PID=$!
+for _ in $(seq 1 40); do
+  [ -f "${FAKE_CURIA_HOME}/daemon.json" ] && break
+  sleep 0.1
+done
+[ -f "${FAKE_CURIA_HOME}/daemon.json" ] || fail "Mock Curia daemon did not write daemon.json"
 
 log "1/8 Building real Go tether binary -> ${TETHER_BIN}"
 (cd "${AGENT_DIR}" && go build -o "${TETHER_BIN}" ./cmd/tether)
@@ -140,6 +228,7 @@ WRANGLER_CMD=(
   npx wrangler dev
   --local
   --ip 127.0.0.1
+  --host "127.0.0.1:${PORT}"
   --port "${PORT}"
   --persist-to "${WRANGLER_STATE}"
   --var "DEV_MODE:true"
@@ -445,11 +534,11 @@ fi
 [ "${CFG_MODE}" = "600" ] || fail "Expected config file mode 600, got ${CFG_MODE}"
 printf '  [OK] tether login saved %s with mode %s\n' "${AGENT_CONFIG}" "${CFG_MODE}"
 
-log "6/8 Starting real Go 'tether up --dir ${SANDBOX_DIR}'"
+log "6/8 Starting real Go 'tether up --dir ${SANDBOX_DIR} --curia --curia-bin ${FAKE_CURIA_BIN}'"
 if command -v setsid >/dev/null 2>&1; then
-  setsid "${TETHER_BIN}" up --dir "${SANDBOX_DIR}" --config "${AGENT_CONFIG}" > "${AGENT_LOG}" 2>&1 &
+  CURIA_HOME="${FAKE_CURIA_HOME}" setsid "${TETHER_BIN}" up --dir "${SANDBOX_DIR}" --config "${AGENT_CONFIG}" --curia --curia-bin "${FAKE_CURIA_BIN}" > "${AGENT_LOG}" 2>&1 &
 else
-  "${TETHER_BIN}" up --dir "${SANDBOX_DIR}" --config "${AGENT_CONFIG}" > "${AGENT_LOG}" 2>&1 &
+  CURIA_HOME="${FAKE_CURIA_HOME}" "${TETHER_BIN}" up --dir "${SANDBOX_DIR}" --config "${AGENT_CONFIG}" --curia --curia-bin "${FAKE_CURIA_BIN}" > "${AGENT_LOG}" 2>&1 &
 fi
 AGENT_PID=$!
 
@@ -467,7 +556,7 @@ done
 [ "${connected}" -eq 1 ] || fail "tether up did not connect within 10s"
 printf '  [OK] tether up connected (pid=%s)\n' "${AGENT_PID}"
 
-log "7/8 Executing full MCP Streamable HTTP suite (8 tools, security boundaries, >15s background bash & cancel)"
+log "7/8 Executing full MCP Streamable HTTP suite (14 tools, security boundaries, >15s background bash & cancel, Curia bridge)"
 python3 - "${BASE_URL}" "${STATE_JSON}" "${AGENT_CONFIG}" "${SANDBOX_DIR}" <<'PY'
 import json
 import os
@@ -541,7 +630,7 @@ st, res = mcp_post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 assert st == 202 and res is None, f"notifications/initialized expected 202 empty, got {st} {res}"
 print("  [OK] MCP notifications/initialized -> 202")
 
-# 3. tools/list -> verify all 8 tools + readOnlyHint / destructiveHint annotations
+# 3. tools/list -> verify all 14 tools + readOnlyHint / destructiveHint annotations
 rpc_id += 1
 st, res = mcp_post({"jsonrpc": "2.0", "id": rpc_id, "method": "tools/list"})
 assert st == 200
@@ -552,9 +641,15 @@ expected_annotations = {
     "glob": (True, False),
     "grep": (True, False),
     "bash_status": (True, False),
+    "bash_cancel": (False, True),
     "write": (False, True),
     "edit": (False, True),
     "bash": (False, True),
+    "curia_status": (True, False),
+    "curia_peek": (True, False),
+    "curia_queue_show": (True, False),
+    "curia_send": (False, True),
+    "curia_spawn": (False, True),
 }
 assert set(tools.keys()) == set(expected_annotations.keys()), f"Tool set mismatch: {set(tools.keys())}"
 for tname, (ro, dest) in expected_annotations.items():
@@ -562,15 +657,15 @@ for tname, (ro, dest) in expected_annotations.items():
     assert ann.get("readOnlyHint") is ro and ann.get("destructiveHint") is dest, (
         f"Tool {tname} annotations mismatch: {ann}"
     )
-print("  [OK] MCP tools/list verified all 8 tools and readOnlyHint/destructiveHint annotations")
+print("  [OK] MCP tools/list verified all 14 tools and readOnlyHint/destructiveHint annotations")
 
-# 4. list_machines -> real online Go agent
+# 4. list_machines -> real online Go agent with curia_enabled=true
 is_err, text = call_tool("list_machines", {})
 assert not is_err, f"list_machines failed: {text}"
 machines = json.loads(text)["machines"]
 matched = [m for m in machines if m["device_id"] == device_id]
-assert len(matched) == 1 and matched[0]["online"] is True and matched[0]["name"] == "e2e-box", f"Unexpected machines: {machines}"
-print(f"  [OK] list_machines sees online Go agent e2e-box ({device_id})")
+assert len(matched) == 1 and matched[0]["online"] is True and matched[0]["name"] == "e2e-box" and matched[0]["curia_enabled"] is True, f"Unexpected machines: {machines}"
+print(f"  [OK] list_machines sees online Go agent e2e-box ({device_id}, curia_enabled=true)")
 
 # 5. write -> read -> edit -> glob -> grep
 secret_marker = "SECRET_FILE_CONTENT_E2E_MARKER_12345"
@@ -656,9 +751,9 @@ assert not is_err, f"bash_status read failed: {status_text}"
 assert "[running]" in status_text and "BASH_BG_START_MARKER" in status_text, f"Unexpected bash_status output: {status_text}"
 print(f"  [OK] bash_status returned running output for {job_id}")
 
-# Cancel background job via bash_status(cancel=true)
-is_err, cancel_text = call_tool("bash_status", {"job_id": job_id, "cancel": True})
-assert not is_err, f"bash_status cancel failed: {cancel_text}"
+# Cancel background job via bash_cancel
+is_err, cancel_text = call_tool("bash_cancel", {"job_id": job_id, "reason": "E2E test: cancel background sleep"})
+assert not is_err, f"bash_cancel failed: {cancel_text}"
 assert "[cancelled]" in cancel_text, f"Expected [cancelled], got: {cancel_text}"
 
 # Verify sleep child process is completely gone (zero orphan sleep)
@@ -671,7 +766,46 @@ for _ in range(20):
         alive = False
         break
 assert not alive, f"Orphan sleep process {sleep_pid} is still alive after cancel!"
-print(f"  [OK] bash_status(cancel=true) terminated job {job_id} and verified sleep_pid={sleep_pid} is gone")
+print(f"  [OK] bash_cancel terminated job {job_id} and verified sleep_pid={sleep_pid} is gone")
+
+# 9. Tether x Curia bridge E2E (curia_status, curia_peek, curia_queue_show, curia_send worker + secretary, curia_spawn)
+is_err, text = call_tool("curia_status", {})
+assert not is_err and "working on e2e" in text and "E2E decision item" in text and "E2E notice item" in text, f"curia_status failed: {text}"
+print("  [OK] curia_status aggregated workers, decision queue, and notices")
+
+is_err, text = call_tool("curia_peek", {"worker": "alpha", "lines": 25})
+assert not is_err and "peek:alpha:-n:25" in text, f"curia_peek failed: {text}"
+print("  [OK] curia_peek captured worker pane")
+
+is_err, text = call_tool("curia_queue_show", {"number": 1})
+assert not is_err and "Full detail for item #1" in text, f"curia_queue_show failed: {text}"
+print("  [OK] curia_queue_show inspected item #1")
+
+is_err, text = call_tool("curia_send", {
+    "target": "alpha",
+    "message": "CURIA_E2E_WORKER_SECRET_MSG",
+    "reason": "E2E test: message worker",
+})
+assert not is_err and "sent to alpha" in text, f"curia_send worker failed: {text}"
+print("  [OK] curia_send delivered stdin message to worker")
+
+is_err, text = call_tool("curia_send", {
+    "target": "secretary",
+    "message": "CURIA_E2E_SECRETARY_SECRET_MSG",
+    "reason": "E2E test: message secretary",
+})
+assert not is_err and "via umb" in text, f"curia_send secretary failed: {text}"
+print("  [OK] curia_send delivered message to secretary via local Curia daemon HTTP API")
+
+is_err, text = call_tool("curia_spawn", {
+    "name": "e2e-worker",
+    "task": "CURIA_E2E_SPAWN_SECRET_TASK",
+    "dir": ".",
+    "agent": "agy",
+    "reason": "E2E test: spawn worker",
+})
+assert not is_err and "spawned e2e-worker" in text, f"curia_spawn failed: {text}"
+print("  [OK] curia_spawn launched new worker with verified dir & stdin task")
 PY
 
 log "8/8 Revoking device (close 4001) & auditing D1 / DO SQLite for zero payload leakage"
@@ -747,6 +881,9 @@ sensitive_markers = [
     "BASH_FAST_HELLO_MARKER",
     "BASH_BG_START_MARKER",
     "BASH_BG_END_MARKER",
+    "CURIA_E2E_WORKER_SECRET_MSG",
+    "CURIA_E2E_SECRETARY_SECRET_MSG",
+    "CURIA_E2E_SPAWN_SECRET_TASK",
     "sub/demo.txt",
     "outside-secret.txt",
     device_token,

@@ -38,17 +38,22 @@ const (
 type ToolName string
 
 const (
-	ToolListMachines ToolName = "list_machines"
-	ToolRead         ToolName = "read"
-	ToolGlob         ToolName = "glob"
-	ToolGrep         ToolName = "grep"
-	ToolBashStatus   ToolName = "bash_status"
-	ToolWrite        ToolName = "write"
-	ToolEdit         ToolName = "edit"
-	ToolBash         ToolName = "bash"
+	ToolListMachines   ToolName = "list_machines"
+	ToolRead           ToolName = "read"
+	ToolGlob           ToolName = "glob"
+	ToolGrep           ToolName = "grep"
+	ToolBashStatus     ToolName = "bash_status"
+	ToolWrite          ToolName = "write"
+	ToolEdit           ToolName = "edit"
+	ToolBash           ToolName = "bash"
+	ToolCuriaStatus    ToolName = "curia_status"
+	ToolCuriaPeek      ToolName = "curia_peek"
+	ToolCuriaQueueShow ToolName = "curia_queue_show"
+	ToolCuriaSend      ToolName = "curia_send"
+	ToolCuriaSpawn     ToolName = "curia_spawn"
 )
 
-// AgentCapabilities lists the 7 tools executed locally by the Go Agent.
+// AgentCapabilities lists the 7 core tools executed locally by the Go Agent.
 var AgentCapabilities = []ToolName{
 	ToolRead,
 	ToolGlob,
@@ -57,6 +62,25 @@ var AgentCapabilities = []ToolName{
 	ToolWrite,
 	ToolEdit,
 	ToolBash,
+}
+
+// CuriaCapabilities lists the 5 optional Tether x Curia bridge tools enabled via --curia.
+var CuriaCapabilities = []ToolName{
+	ToolCuriaStatus,
+	ToolCuriaPeek,
+	ToolCuriaQueueShow,
+	ToolCuriaSend,
+	ToolCuriaSpawn,
+}
+
+// BuildAgentCapabilities returns a fresh capabilities slice for HelloFrame.
+func BuildAgentCapabilities(curiaEnabled bool) []ToolName {
+	caps := make([]ToolName, 0, len(AgentCapabilities)+len(CuriaCapabilities))
+	caps = append(caps, AgentCapabilities...)
+	if curiaEnabled {
+		caps = append(caps, CuriaCapabilities...)
+	}
+	return caps
 }
 
 // ErrorCode is the canonical error code shared by Gateway and Agent.
@@ -82,6 +106,8 @@ const (
 	ErrJobNotFound       ErrorCode = "JOB_NOT_FOUND"
 	ErrToolTimeout       ErrorCode = "TOOL_TIMEOUT"
 	ErrToolCancelled     ErrorCode = "TOOL_CANCELLED"
+	ErrCuriaNotEnabled   ErrorCode = "CURIA_NOT_ENABLED"
+	ErrCuriaUnavailable  ErrorCode = "CURIA_UNAVAILABLE"
 	ErrInternalError     ErrorCode = "INTERNAL_ERROR"
 )
 
@@ -142,6 +168,7 @@ type HelloFrame struct {
 	Workspaces      []WorkspaceInfo `json:"workspaces,omitempty"`
 	AgentVersion    string          `json:"agent_version"`
 	Capabilities    []ToolName      `json:"capabilities"`
+	CuriaEnabled    bool            `json:"curia_enabled,omitempty"`
 }
 
 // HelloAckFrame is returned by UserHubDO once the session is registered.
@@ -262,6 +289,40 @@ type BashStatusArgs struct {
 	StderrOffset int    `json:"stderr_offset,omitempty"`
 	Cancel       bool   `json:"cancel,omitempty"`
 	Machine      string `json:"machine,omitempty"`
+}
+
+type CuriaStatusArgs struct {
+	IncludeShelved bool   `json:"include_shelved,omitempty"`
+	Machine        string `json:"machine,omitempty"`
+}
+
+type CuriaPeekArgs struct {
+	Worker  string `json:"worker"`
+	Lines   int    `json:"lines,omitempty"`
+	Machine string `json:"machine,omitempty"`
+}
+
+type CuriaQueueShowArgs struct {
+	Number     *int   `json:"number,omitempty"`
+	IncludeAll bool   `json:"include_all,omitempty"`
+	Machine    string `json:"machine,omitempty"`
+}
+
+type CuriaSendArgs struct {
+	Target  string `json:"target"`
+	Message string `json:"message"`
+	Reason  string `json:"reason"`
+	Machine string `json:"machine,omitempty"`
+}
+
+type CuriaSpawnArgs struct {
+	Name    string `json:"name"`
+	Task    string `json:"task"`
+	Dir     string `json:"dir,omitempty"`
+	Host    string `json:"host,omitempty"`
+	Agent   string `json:"agent,omitempty"`
+	Reason  string `json:"reason"`
+	Machine string `json:"machine,omitempty"`
 }
 
 // ============================================================================

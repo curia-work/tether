@@ -13,9 +13,9 @@
 </p>
 
 <p align="center">
-  <a href="https://tether.kfd.me">在线网关（tether.kfd.me）</a> &middot;
-  <a href="https://tether.kfd.me/releases">下载与一键安装</a> &middot;
-  <a href="https://github.com/wrfly/tether/releases">GitHub Releases</a> &middot;
+  <a href="https://tether.curia.work">在线网关（tether.curia.work）</a> &middot;
+  <a href="https://tether.curia.work/releases">下载与一键安装</a> &middot;
+  <a href="https://github.com/curia-work/tether/releases">GitHub Releases</a> &middot;
   <a href="docs/ARCHITECTURE.md">架构文档</a> &middot;
   <a href="docs/PROTOCOL.md">协议规范</a>
 </p>
@@ -24,7 +24,7 @@
 
 **Tether** 是一个独立开源的多租户远程本地设备控制平台（BYO Machine），可与 **Gemini™ 自定义应用（MCP）**（`gemini.google.com` 及 Gemini™ 手机端 App）以及其他兼容 MCP 的客户端协同工作。
 
-在你的笔记本、工作站或无头 Linux 服务器上运行单文件 Go 客户端（`tether`），它通过纯出站 TLS WebSocket 隧道连接至 Cloudflare Workers 网关（`https://tether.kfd.me` 或自托管实例），同时严格实施本地多目录沙箱护栏、云端零内容持久化、诚实 MCP 工具注解，并可选启用自带密钥（BYOK）的 Gemini™ 三态 AI 安全审查与网页端人工审批。
+在你的笔记本、工作站或无头 Linux 服务器上运行单文件 Go 客户端（`tether`），它通过纯出站 TLS WebSocket 隧道连接至 Cloudflare Workers 网关（`https://tether.curia.work` 或自托管实例），同时严格实施本地多目录沙箱护栏、云端零内容持久化、诚实 MCP 工具注解，并可选启用自带密钥（BYOK）的 Gemini™ 三态 AI 安全审查与网页端人工审批。
 
 ---
 
@@ -35,7 +35,7 @@
 ### 一键安装（macOS 与 Linux）
 
 ```sh
-curl -fsSL https://tether.kfd.me/install.sh | sh
+curl -fsSL https://tether.curia.work/install.sh | sh
 ```
 
 安装脚本会自动识别操作系统与 CPU 架构，从 GitHub Releases 下载对应压缩包与 `SHA256SUMS`，严格校验 SHA-256 校验和后将 `tether` 安装至 `~/.local/bin/tether`。
@@ -44,15 +44,15 @@ curl -fsSL https://tether.kfd.me/install.sh | sh
 
 ```sh
 # 指定安装某个版本
-TETHER_VERSION=v0.1.0 curl -fsSL https://tether.kfd.me/install.sh | sh
+TETHER_VERSION=v0.1.0 curl -fsSL https://tether.curia.work/install.sh | sh
 
 # 自定义安装目录
-TETHER_INSTALL_DIR=/usr/local/bin curl -fsSL https://tether.kfd.me/install.sh | sh
+TETHER_INSTALL_DIR=/usr/local/bin curl -fsSL https://tether.curia.work/install.sh | sh
 ```
 
 ### 直接下载二进制包
 
-如需手动下载压缩包，可访问站内 **[下载与安装页面](https://tether.kfd.me/releases)** 或直接前往 **[GitHub Releases](https://github.com/wrfly/tether/releases)**：
+如需手动下载压缩包，可访问站内 **[下载与安装页面](https://tether.curia.work/releases)** 或直接前往 **[GitHub Releases](https://github.com/curia-work/tether/releases)**：
 
 | 平台 | 架构 | 发布压缩包 |
 | :--- | :--- | :--- |
@@ -76,7 +76,7 @@ make agent-build
 ### 1. 登录并绑定设备
 
 ```sh
-# 默认连接 https://tether.kfd.me（可通过 --gateway 或 TETHER_GATEWAY 覆盖）
+# 默认连接 https://tether.curia.work（可通过 --gateway 或 TETHER_GATEWAY 覆盖）
 tether login
 ```
 
@@ -111,10 +111,42 @@ tether service uninstall
 1. 打开 [gemini.google.com](https://gemini.google.com) → **设置（Settings）** → **已关联的应用（Connected Apps）** → **添加自定义应用（Add a custom app）**（个人账号需开启 *Keep Activity*）。
 2. 填入 Tether MCP 地址：
    ```text
-   https://tether.kfd.me/mcp
+   https://tether.curia.work/mcp
    ```
    *（如为自托管实例，填入 `https://<your-tether-host>/mcp`。）*
 3. 完成 OAuth 2.1 授权登录（支持 Google 或 GitHub）。绑定后 Gemini™ 网页端与手机 App 自动同步，后续新增或切换本地设备无需在 Gemini™ 中重复配置。
+
+---
+
+## Tether × Curia 协作桥接
+
+在运行 [Curia](https://github.com/curia-work/curia) 的主机上启用 `--curia`，即可从手机端或网页端 Gemini™ 经 Tether 出向 WSS 隧道安全查看在途 worker、待拍板决策队列、向 Curia 秘书发消息或派发新 worker。
+
+### 快速开启（默认关闭、零硬依赖）
+
+```sh
+# 前台启动并开启 Curia 桥接
+tether up --name dev-box --dir ~/workspace --curia
+
+# 如需显式指定 curia 可执行文件路径
+tether up --name dev-box --dir ~/workspace --curia --curia-bin ~/.local/bin/curia
+
+# 后台常驻服务透传（macOS launchd / Linux systemd --user）
+tether service install --name dev-box --dir ~/workspace --curia
+```
+
+### Curia 协作工具一览
+
+| 工具名 | 权限分层 | 说明 |
+| :--- | :--- | :--- |
+| `curia_status` | 只读 | 聚合 `curia status --active`（可选 `include_shelved: true` 切至 `--all`）、`curia queue list` 与 `curia notice list`，一眼掌握在途 worker、待拍板事项、待办与 agy 额度。 |
+| `curia_peek` | 只读 | 查看指定 worker 的最新屏幕与状态摘要（`curia peek <worker> -n <lines>`，严格校验 worker 名称）。 |
+| `curia_queue_show` | 只读 | 按整数编号查看单条决策/待办详情（`curia show <N>`），或列出决策队列（`curia queue list [--all]`）。 |
+| `curia_send` | 变更（`destructiveHint: true`，必填 `reason`） | 向 `secretary`（经本机回环 Curia daemon `/api/secretary/chat` + Bearer token）或运行中 worker（`curia send <worker>` stdin）发送消息；受 Tether BYOK 三态 AI 审查与 `/approvals/<id>` 网页审批完整保护。 |
+| `curia_spawn` | 变更（`destructiveHint: true`，必填 `reason`） | 派发新 Curia worker（`curia spawn <name> --no-wait`，任务书通过 stdin 传入，本地 `--dir` 受 Tether 多目录沙箱约束）；受 AI 审查与网页审批完整保护。 |
+
+- **多机智能路由与优雅降级**：多台设备在线时，`curia_*` 自动路由至已开启 `--curia` 的在线设备；若目标设备未开启 `--curia`，立即返回清晰的 `CURIA_NOT_ENABLED` 提示。
+- **零 Shell 拼接 & 云端零落盘**：全程采用 `exec.Command` 参数数组 + stdin 传参、严格参数校验与 64 KiB UTF-8 安全截断。
 
 ---
 
@@ -153,8 +185,9 @@ tether service uninstall
 - **统一 MCP 入口地址**：所有用户共用 `https://<tether-host>/mcp`，通过 OAuth 2.1 令牌将请求隔离路由至个人专属 `UserHubDO`。
 - **完整适配 Gemini™ Custom Apps**：支持 Streamable HTTP（`/mcp`）、RFC 9728 / RFC 8414 自动发现、PKCE（`S256`）、动态客户端注册（DCR）及超长 `state`（≥ 4 KiB）。
 - **诚实 MCP 工具注解（零伪装）**：
-  - **5 个只读工具**（`list_machines`、`read`、`glob`、`grep`、`bash_status`）：声明 `readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false`。
-  - **4 个变更/执行工具**（`write`、`edit`、`bash`、`bash_cancel`）：始终声明 `readOnlyHint: false, destructiveHint: true`，并要求显式填写 `path`/`command`/`job_id` 与 `reason`。
+  - **8 个只读工具**（`list_machines`、`read`、`glob`、`grep`、`bash_status`，及可选启用的 `curia_status`、`curia_peek`、`curia_queue_show`）：声明 `readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false`。
+  - **6 个变更/执行工具**（`write`、`edit`、`bash`、`bash_cancel`，及可选启用的 `curia_send`、`curia_spawn`）：始终声明 `readOnlyHint: false, destructiveHint: true`，并要求显式填写目标参数与 `reason`。
+- **可选 Tether × Curia 协作桥接（`--curia`）**：按需开启、零硬依赖，从 Gemini™ 手机端/网页端经 Tether 出向 WSS 隧道安全遥控本机 [Curia](https://github.com/curia-work/curia) 秘书与多 Agent worker。
 - **15 秒 Bash 自动转后台**：`bash` 同步等待最长 15 秒以安全适配 HTTP 超时限制；耗时命令自动转入本地后台任务并返回 `job_id`，可通过 `bash_status` / `bash_cancel` 查询或中止。
 - **极低空闲成本**：基于 Cloudflare Durable Objects WebSocket Hibernation 与 `setWebSocketAutoResponse("ping", "pong")`，空闲心跳保活完全不唤醒 DO。
 
@@ -260,7 +293,7 @@ tether/
 │   ├── src/                     # OAuth 2.1、MCP 路由、UserHubDO、AI 审查器、Web UI（/releases、/dashboard）
 │   ├── test/                    # Cloudflare Workers 运行时 Vitest 单测套件
 │   └── wrangler.jsonc
-└── agent/                       # Go 单文件本地代理 CLI (`github.com/wrfly/tether/agent`)
+└── agent/                       # Go 单文件本地代理 CLI (`github.com/curia-work/tether/agent`)
     ├── cmd/tether/              # CLI 入口（`login`、`up`、`service`、`version`）
     └── internal/
         ├── protocol/            # 线协议类型与常量（与 worker/src/protocol.ts 1:1 对齐）

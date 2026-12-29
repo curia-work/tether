@@ -210,14 +210,23 @@ describe("/agent/connect, UserHubDO Hibernation, timeout tool_cancel, and /mcp g
         }>;
       };
     };
-    expect(toolsJson.result.tools).toHaveLength(9);
+    expect(toolsJson.result.tools).toHaveLength(14);
     const byName = Object.fromEntries(toolsJson.result.tools.map((t) => [t.name, t]));
-    for (const ro of ["list_machines", "read", "glob", "grep", "bash_status"]) {
+    for (const ro of [
+      "list_machines",
+      "read",
+      "glob",
+      "grep",
+      "bash_status",
+      "curia_status",
+      "curia_peek",
+      "curia_queue_show",
+    ]) {
       expect(byName[ro].annotations.readOnlyHint).toBe(true);
       expect(byName[ro].annotations.destructiveHint).toBe(false);
       expect(byName[ro].annotations.openWorldHint).toBe(false);
     }
-    for (const rw of ["write", "edit", "bash", "bash_cancel"]) {
+    for (const rw of ["write", "edit", "bash", "bash_cancel", "curia_send", "curia_spawn"]) {
       expect(byName[rw].annotations.readOnlyHint).toBe(false);
       expect(byName[rw].annotations.destructiveHint).toBe(true);
       expect(byName[rw].inputSchema.required).toContain("reason");

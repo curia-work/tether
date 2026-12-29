@@ -13,9 +13,9 @@
 </p>
 
 <p align="center">
-  <a href="https://tether.kfd.me">Live Gateway (tether.kfd.me)</a> &middot;
-  <a href="https://tether.kfd.me/releases">Download &amp; Install</a> &middot;
-  <a href="https://github.com/wrfly/tether/releases">GitHub Releases</a> &middot;
+  <a href="https://tether.curia.work">Live Gateway (tether.curia.work)</a> &middot;
+  <a href="https://tether.curia.work/releases">Download &amp; Install</a> &middot;
+  <a href="https://github.com/curia-work/tether/releases">GitHub Releases</a> &middot;
   <a href="docs/ARCHITECTURE.md">Architecture</a> &middot;
   <a href="docs/PROTOCOL.md">Protocol</a>
 </p>
@@ -24,7 +24,7 @@
 
 **Tether** is an independent open-source multi-tenant remote local-machine control platform (BYO Machine) that **works with Gemini™ Custom Apps (MCP)** (`gemini.google.com` and the Gemini™ mobile app) and other MCP-compatible clients.
 
-Run a single Go binary (`tether`) on your laptop, workstation, or headless Linux server. It opens an outbound TLS WebSocket tunnel to the Cloudflare Workers gateway (`https://tether.kfd.me` or your own self-hosted instance) while enforcing strict local directory guardrails, zero cloud content persistence, honest MCP tool annotations, and an optional BYOK Gemini™ 3-state AI security reviewer with out-of-band Web approvals.
+Run a single Go binary (`tether`) on your laptop, workstation, or headless Linux server. It opens an outbound TLS WebSocket tunnel to the Cloudflare Workers gateway (`https://tether.curia.work` or your own self-hosted instance) while enforcing strict local directory guardrails, zero cloud content persistence, honest MCP tool annotations, and an optional BYOK Gemini™ 3-state AI security reviewer with out-of-band Web approvals.
 
 ---
 
@@ -35,7 +35,7 @@ Run a single Go binary (`tether`) on your laptop, workstation, or headless Linux
 ### One-Click Install (macOS & Linux)
 
 ```sh
-curl -fsSL https://tether.kfd.me/install.sh | sh
+curl -fsSL https://tether.curia.work/install.sh | sh
 ```
 
 The installer automatically detects your OS and CPU architecture, downloads the matching release archive and `SHA256SUMS` from GitHub Releases, strictly verifies the SHA-256 checksum, and installs `tether` to `~/.local/bin/tether`.
@@ -44,15 +44,15 @@ Optional overrides:
 
 ```sh
 # Install a specific release version
-TETHER_VERSION=v0.1.0 curl -fsSL https://tether.kfd.me/install.sh | sh
+TETHER_VERSION=v0.1.0 curl -fsSL https://tether.curia.work/install.sh | sh
 
 # Install into a custom directory
-TETHER_INSTALL_DIR=/usr/local/bin curl -fsSL https://tether.kfd.me/install.sh | sh
+TETHER_INSTALL_DIR=/usr/local/bin curl -fsSL https://tether.curia.work/install.sh | sh
 ```
 
 ### Direct Downloads
 
-Prefer downloading archives manually? Visit the hosted **[Download & Install Page](https://tether.kfd.me/releases)** or grab prebuilt binaries directly from **[GitHub Releases](https://github.com/wrfly/tether/releases)**:
+Prefer downloading archives manually? Visit the hosted **[Download & Install Page](https://tether.curia.work/releases)** or grab prebuilt binaries directly from **[GitHub Releases](https://github.com/curia-work/tether/releases)**:
 
 | Platform | Architecture | Release Archive |
 | :--- | :--- | :--- |
@@ -76,7 +76,7 @@ make agent-build
 ### 1. Authenticate Your Machine
 
 ```sh
-# Defaults to https://tether.kfd.me (override with --gateway or TETHER_GATEWAY)
+# Defaults to https://tether.curia.work (override with --gateway or TETHER_GATEWAY)
 tether login
 ```
 
@@ -111,10 +111,42 @@ tether service uninstall
 1. Open [gemini.google.com](https://gemini.google.com) → **Settings** → **Connected Apps** → **Add a custom app** (personal accounts require *Keep Activity* enabled).
 2. Enter the Tether MCP URL:
    ```text
-   https://tether.kfd.me/mcp
+   https://tether.curia.work/mcp
    ```
    *(Or `https://<your-tether-host>/mcp` if self-hosted.)*
 3. Complete the OAuth 2.1 login (Google or GitHub). Once linked, the connection syncs automatically to the Gemini™ mobile app, and linking additional machines requires zero reconfiguration in Gemini™.
+
+---
+
+## Tether × Curia Collaboration Bridge
+
+Run Tether alongside [Curia](https://github.com/curia-work/curia) to inspect active workers, review decision queues, message your Curia secretary, or spawn new workers directly from Gemini™ Mobile/Web over Tether's outbound WSS tunnel.
+
+### Enable on Your Curia Host (Opt-In)
+
+```sh
+# Foreground
+tether up --name dev-box --dir ~/workspace --curia
+
+# Or specify an explicit curia binary path
+tether up --name dev-box --dir ~/workspace --curia --curia-bin ~/.local/bin/curia
+
+# Background user service (macOS launchd / Linux systemd --user)
+tether service install --name dev-box --dir ~/workspace --curia
+```
+
+### Curia Bridge Tools
+
+| Tool | Access | Description |
+| :--- | :--- | :--- |
+| `curia_status` | Read-only | Aggregates `curia status --active` (or `--all`), `curia queue list`, and `curia notice list` (workers, decisions, notices, agy quota). |
+| `curia_peek` | Read-only | Captures recent terminal output and live status of a Curia worker (`curia peek <worker> -n <lines>`). |
+| `curia_queue_show` | Read-only | Shows full details of decision/notice item `#N` (`curia show <N>`) or lists the decision queue (`curia queue list [--all]`). |
+| `curia_send` | Mutating (`destructiveHint: true`, requires `reason`) | Sends instructions to `secretary` (via local Curia daemon `/api/secretary/chat`) or a running worker (`curia send <worker>` stdin). Protected by Tether's BYOK 3-state AI reviewer & `/approvals/<id>` Web approvals. |
+| `curia_spawn` | Mutating (`destructiveHint: true`, requires `reason`) | Spawns a new Curia worker (`curia spawn <name> --no-wait`, task via stdin, local `--dir` confined to Tether's `--dir` guard). Protected by AI reviewer & Web approvals. |
+
+- **Zero hard dependency**: Machines without `--curia` behave identically to standard Tether; calling `curia_*` auto-routes to your `--curia`-enabled machine when multiple machines are online, or returns an actionable `CURIA_NOT_ENABLED` hint.
+- **No shell concatenation & zero cloud persistence**: Every CLI call uses `exec.Command` argument arrays + stdin, strict parameter validation, and 64 KiB UTF-8-safe truncation.
 
 ---
 
@@ -153,8 +185,9 @@ tether service uninstall
 - **Single Shared MCP URL**: Every user connects to `https://<tether-host>/mcp`. OAuth 2.1 tokens isolate each user into their own `UserHubDO`.
 - **Full Gemini™ Custom Apps Compatibility**: Streamable HTTP (`/mcp`), RFC 9728 / RFC 8414 discovery, PKCE (`S256`), Dynamic Client Registration (DCR), and long `state` support (≥ 4 KiB).
 - **Honest MCP Tool Annotations (Zero Spoofing)**:
-  - **5 read-only tools** (`list_machines`, `read`, `glob`, `grep`, `bash_status`): `readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false`.
-  - **4 mutating / execution tools** (`write`, `edit`, `bash`, `bash_cancel`): always `readOnlyHint: false, destructiveHint: true` with explicit `path`/`command`/`job_id` and `reason` arguments.
+  - **8 read-only tools** (`list_machines`, `read`, `glob`, `grep`, `bash_status`, plus optional `curia_status`, `curia_peek`, `curia_queue_show`): `readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false`.
+  - **6 mutating / execution tools** (`write`, `edit`, `bash`, `bash_cancel`, plus optional `curia_send`, `curia_spawn`): always `readOnlyHint: false, destructiveHint: true` with explicit target arguments and `reason`.
+- **Optional Tether × Curia Collaboration Bridge (`--curia`)**: Opt-in bridge to control your local [Curia](https://github.com/curia-work/curia) secretary and multi-agent workers remotely from Gemini™ Web/Mobile with zero hard dependency when disabled.
 - **15-Second Bash Handoff**: `bash` waits up to 15s synchronously to fit within HTTP timeouts; long-running commands automatically promote to a background job returning a `job_id` for `bash_status` and `bash_cancel`.
 - **Near-Zero Idle Cost**: Durable Object WebSocket Hibernation with `setWebSocketAutoResponse("ping", "pong")` keeps machine connections alive without waking the DO during idle heartbeats.
 
@@ -260,7 +293,7 @@ tether/
 │   ├── src/                     # OAuth 2.1, MCP router, UserHubDO, AI reviewer, Web UI (/releases, /dashboard)
 │   ├── test/                    # Vitest suite inside Cloudflare Workers runtime
 │   └── wrangler.jsonc
-└── agent/                       # Go single-binary local agent CLI (`github.com/wrfly/tether/agent`)
+└── agent/                       # Go single-binary local agent CLI (`github.com/curia-work/tether/agent`)
     ├── cmd/tether/              # CLI (`login`, `up`, `service`, `version`)
     └── internal/
         ├── protocol/            # Wire types & constants (1:1 aligned with worker/src/protocol.ts)

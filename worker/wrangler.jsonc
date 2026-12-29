@@ -8,12 +8,16 @@
   "preview_urls": false,
   "routes": [
     {
+      "pattern": "tether.curia.work",
+      "custom_domain": true
+    },
+    {
       "pattern": "tether.kfd.me",
       "custom_domain": true
     }
   ],
   "vars": {
-    "GATEWAY_PUBLIC_URL": "https://tether.kfd.me"
+    "GATEWAY_PUBLIC_URL": "https://tether.curia.work"
   },
   "observability": {
     "enabled": true,

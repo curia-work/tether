@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/wrfly/tether/agent/internal/protocol"
+	"github.com/curia-work/tether/agent/internal/protocol"
 )
 
 func (e *LocalExecutor) execWrite(ctx context.Context, raw map[string]any) (toolOutput, error) {
